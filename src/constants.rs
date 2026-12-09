@@ -19,6 +19,7 @@ pub const SIG_SUFFIX: &str = ".minisig";
 pub(crate) const CHK_ALG: [u8; 2] = *b"B2";
 pub(crate) const CHK_BYTES: usize = 32;
 pub(crate) const COMMENT_PREFIX: &str = "untrusted comment: ";
+pub(crate) const ED25519_SIGNATURE_BYTES: usize = 64;
 pub(crate) const KDF_ALG: [u8; 2] = *b"Sc";
 pub(crate) const KDF_NONE: [u8; 2] = [0, 0];
 pub(crate) const KDF_SALTBYTES: usize = 32;
@@ -39,7 +40,6 @@ pub(crate) const SECRETKEY_ENCODED_BYTES: usize =
     3 * TWOBYTES + KDF_SALTBYTES + 3 * KEYNUM_BYTES + SECRETKEY_BYTES + CHK_BYTES;
 pub(crate) const SIGALG_PREHASHED: [u8; 2] = *b"ED";
 pub(crate) const SIGALG: [u8; 2] = *b"Ed";
-pub(crate) const SIGNATURE_BYTES: usize = 64;
 pub(crate) const TRUSTED_COMMENT_MAXBYTES: usize = 8172;
 pub(crate) const TRUSTED_COMMENT_PREFIX_LEN: usize = 17;
 pub(crate) const TRUSTED_COMMENT_PREFIX: &str = "trusted comment: ";

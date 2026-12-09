@@ -161,6 +161,8 @@ fn signature_bones() {
     let data = b"test";
     let signature_box = sign(None, &sk, Cursor::new(data), None, None).unwrap();
     let signature_bones: SignatureBones = signature_box.into();
+    assert!(signature_bones.is_prehashed());
+    let signature_bones = SignatureBones::from_bytes(&signature_bones.to_bytes()).unwrap();
     verify(
         &pk,
         &signature_bones.clone().into(),
@@ -636,4 +638,126 @@ fn verify_output() {
     assert!(printed[3].is_empty());
     let stderr = String::from_utf8(child.stderr).unwrap();
     assert_eq!(stderr.matches("Trusted comment: output test\n").count(), 1);
+}
+
+#[test]
+fn signature_parsing() {
+    use crate::constants::*;
+    use crate::signature::Signature;
+    use crate::ErrorKind;
+
+    let is_encoding_error = |bytes: &[u8]| {
+        matches!(
+            Signature::from_bytes(bytes).err().unwrap().kind(),
+            ErrorKind::Encoding
+        )
+    };
+    for (sig_alg, len) in [
+        (SIGALG, ED25519_SIGNATURE_BYTES),
+        (SIGALG_PREHASHED, ED25519_SIGNATURE_BYTES),
+    ] {
+        let mut bytes = sig_alg.to_vec();
+        bytes.extend((0..KEYNUM_BYTES + len).map(|i| i as u8));
+        assert_eq!(Signature::from_bytes(&bytes).unwrap().to_bytes(), bytes);
+        assert!(is_encoding_error(&bytes[..bytes.len() - 1]));
+        assert!(is_encoding_error(&[&bytes[..], &[0]].concat()));
+        assert!(is_encoding_error(&bytes[..2 + KEYNUM_BYTES - 1]));
+    }
+    assert!(is_encoding_error(&[]));
+
+    let mut bytes = b"XX".to_vec();
+    bytes.extend([0u8; KEYNUM_BYTES + ED25519_SIGNATURE_BYTES]);
+    let err = Signature::from_bytes(&bytes).err().unwrap();
+    assert!(matches!(err.kind(), ErrorKind::Verify));
+}
+
+#[test]
+fn trusted_comment_is_kept_verbatim() {
+    use std::io::Cursor;
+
+    use crate::{sign, verify, KeyPair, SignatureBox};
+
+    let KeyPair { pk, sk } = KeyPair::generate_unencrypted_keypair().unwrap();
+    let s = sign(None, &sk, Cursor::new(b"data"), Some(" comment \t"), None)
+        .unwrap()
+        .into_string();
+    let signature_box = SignatureBox::from_string(&s).unwrap();
+    assert_eq!(signature_box.trusted_comment().unwrap(), " comment \t");
+    verify(
+        &pk,
+        &signature_box,
+        Cursor::new(b"data"),
+        true,
+        false,
+        false,
+    )
+    .unwrap();
+}
+
+#[test]
+fn malformed_signatures() {
+    use std::io::Cursor;
+    use std::mem::discriminant;
+
+    use ct_codecs::{Base64, Encoder};
+
+    use crate::{sign, ErrorKind, KeyPair, SignatureBox};
+
+    let KeyPair { sk, .. } = KeyPair::generate_unencrypted_keypair().unwrap();
+    let s = sign(None, &sk, Cursor::new(b"data"), None, None)
+        .unwrap()
+        .into_string();
+    let lines: Vec<&str> = s.lines().collect();
+    assert!(SignatureBox::from_string(&lines[..3].join("\n")).is_err());
+
+    // Like C minisign, a line too long for any signature fails before the tag is checked.
+    let encoded = |bytes: &[u8]| Base64::encode_to_string(bytes).unwrap();
+    let unknown_tag = |len: usize| encoded(&[&b"XX"[..], &vec![0; len - 2]].concat());
+    let length = "Invalid signature length, the signature may be truncated or corrupted";
+    let global_length =
+        "Invalid global signature length, the signature may be truncated or corrupted";
+    let unsupported = "Unsupported signature algorithm";
+    let bad_base64 = "Invalid input for the given encoding";
+    let cases = [
+        (1, unknown_tag(75), ErrorKind::Encoding, length),
+        (1, unknown_tag(74), ErrorKind::Verify, unsupported),
+        (1, unknown_tag(10), ErrorKind::Verify, unsupported),
+        (1, unknown_tag(9), ErrorKind::Encoding, length),
+        (1, "!!!!".to_string(), ErrorKind::Io, bad_base64),
+        // The first problem wins: an invalid character, or a byte that doesn't fit.
+        (
+            1,
+            format!("{}!", encoded(&[0; 77])),
+            ErrorKind::Encoding,
+            length,
+        ),
+        (
+            1,
+            format!("{}!", encoded(&[0; 74])),
+            ErrorKind::Io,
+            bad_base64,
+        ),
+        (3, encoded(&[0; 65]), ErrorKind::Encoding, global_length),
+        (3, encoded(&[0; 63]), ErrorKind::Encoding, global_length),
+        (3, "!!!!".to_string(), ErrorKind::Io, bad_base64),
+        (
+            3,
+            format!("{}!", encoded(&[0; 66])),
+            ErrorKind::Encoding,
+            global_length,
+        ),
+        (
+            3,
+            format!("{}!", encoded(&[0; 63])),
+            ErrorKind::Io,
+            bad_base64,
+        ),
+    ];
+    for (index, line, kind, message) in cases.iter() {
+        let mut file = lines.clone();
+        file[*index] = line;
+        let err = SignatureBox::from_string(&file.join("\n")).err().unwrap();
+        assert_eq!(discriminant(err.kind()), discriminant(kind));
+        assert_eq!(err.to_string(), *message);
+    }
 }

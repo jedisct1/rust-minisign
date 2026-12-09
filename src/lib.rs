@@ -57,6 +57,10 @@ where
     Ok(h)
 }
 
+fn global_sig_message(sig: &[u8], trusted_comment: &str) -> Vec<u8> {
+    [sig, trusted_comment.as_bytes()].concat()
+}
+
 /// Compute a signature.
 ///
 /// # Arguments
@@ -107,20 +111,14 @@ where
         None => DEFAULT_COMMENT.to_string(),
     };
     validate_untrusted_comment(&untrusted_comment)?;
-    let data = prehash(&mut data_reader)?;
-    let mut signature = Signature::default();
-    signature.sig_alg = SIGALG_PREHASHED;
+    let keynum = sk.keynum_sk.keynum;
 
-    signature.keynum.copy_from_slice(&sk.keynum_sk.keynum[..]);
+    let data = prehash(&mut data_reader)?;
     let mut z = [0u8; 128];
     getrandom(&mut z)?;
     let signature_raw = ed25519::signature(&data, &sk.keynum_sk.sk, Some(&z[..64]));
-    signature.sig.copy_from_slice(&signature_raw[..]);
 
-    let mut sig_and_trusted_comment: Vec<u8> = vec![];
-    sig_and_trusted_comment.extend(signature.sig.iter());
-    sig_and_trusted_comment.extend(trusted_comment.as_bytes().iter());
-
+    let sig_and_trusted_comment = global_sig_message(&signature_raw, &trusted_comment);
     let global_sig = ed25519::signature(&sig_and_trusted_comment, &sk.keynum_sk.sk, Some(&z[64..]));
     zeroize(&mut z);
     if let Some(pk) = pk {
@@ -132,10 +130,13 @@ where
     }
     let signature_box = SignatureBox {
         untrusted_comment,
-        signature,
-        sig_and_trusted_comment: Some(sig_and_trusted_comment),
-        global_sig: Some(global_sig.to_vec()),
-        is_prehashed: true,
+        signature: Signature {
+            sig_alg: SIGALG_PREHASHED,
+            keynum,
+            sig: signature_raw,
+        },
+        trusted_comment: Some(trusted_comment),
+        global_sig: Some(global_sig),
     };
     Ok(signature_box)
 }
@@ -198,12 +199,10 @@ where
             "Signature verification failed",
         ));
     }
-    match (
-        &signature_box.sig_and_trusted_comment,
-        &signature_box.global_sig,
-    ) {
-        (Some(sig_and_trusted_comment), Some(global_sig)) => {
-            if !ed25519::verify(sig_and_trusted_comment, &pk.keynum_pk.pk, &global_sig[..]) {
+    match (&signature_box.trusted_comment, &signature_box.global_sig) {
+        (Some(trusted_comment), Some(global_sig)) => {
+            let message = global_sig_message(&sig.sig, trusted_comment);
+            if !ed25519::verify(&message, &pk.keynum_pk.pk, global_sig) {
                 return Err(PError::new(
                     ErrorKind::Verify,
                     "Comment signature verification failed",
@@ -220,8 +219,8 @@ where
     };
     if !quiet {
         eprintln!("Signature and comment signature verified");
-        if signature_box.global_sig.is_some() {
-            eprintln!("Trusted comment: {}", signature_box.trusted_comment()?);
+        if let Some(trusted_comment) = &signature_box.trusted_comment {
+            eprintln!("Trusted comment: {trusted_comment}");
         }
     }
     if output {
