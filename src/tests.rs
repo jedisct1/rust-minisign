@@ -436,3 +436,16 @@ fn malformed_keys() {
         "Base64 conversion failed - was an actual public key given?: Invalid input for the given encoding"
     );
 }
+
+#[test]
+fn fallible_box_conversions() {
+    use std::convert::TryFrom;
+
+    use crate::{PublicKey, PublicKeyBox, SignatureBox};
+
+    assert!(
+        PublicKey::try_from(PublicKeyBox::from_string("untrusted comment: x\nRWQ").unwrap())
+            .is_err()
+    );
+    assert!(SignatureBox::try_from("garbage".to_string()).is_err());
+}

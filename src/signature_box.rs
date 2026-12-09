@@ -1,3 +1,4 @@
+use std::convert::TryFrom;
 use std::fmt::Write as fmtWrite;
 use std::fs;
 use std::path::Path;
@@ -24,9 +25,11 @@ impl From<SignatureBox> for String {
     }
 }
 
-impl From<String> for SignatureBox {
-    fn from(s: String) -> SignatureBox {
-        SignatureBox::from_string(&s).unwrap()
+impl TryFrom<String> for SignatureBox {
+    type Error = PError;
+
+    fn try_from(s: String) -> Result<SignatureBox> {
+        SignatureBox::from_string(&s)
     }
 }
 

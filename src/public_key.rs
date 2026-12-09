@@ -1,5 +1,5 @@
 use std::cmp;
-use std::convert::TryInto;
+use std::convert::{TryFrom, TryInto};
 use std::fmt::Write as fmtWrite;
 use std::fs;
 use std::path::Path;
@@ -40,9 +40,11 @@ impl std::fmt::Display for PublicKeyBox {
     }
 }
 
-impl From<PublicKeyBox> for PublicKey {
-    fn from(pkb: PublicKeyBox) -> PublicKey {
-        pkb.into_public_key().unwrap()
+impl TryFrom<PublicKeyBox> for PublicKey {
+    type Error = PError;
+
+    fn try_from(pkb: PublicKeyBox) -> Result<PublicKey> {
+        pkb.into_public_key()
     }
 }
 
