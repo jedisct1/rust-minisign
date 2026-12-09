@@ -530,3 +530,36 @@ fn keypair_comment_validation() {
     .is_err());
     assert!(pk_out.is_empty() && sk_out.is_empty());
 }
+
+struct Unreadable;
+
+impl std::io::Read for Unreadable {
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+        panic!("the data was read");
+    }
+}
+
+impl std::io::Seek for Unreadable {
+    fn seek(&mut self, _pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        panic!("the data was read");
+    }
+}
+
+#[test]
+fn sign_checks_the_public_key() {
+    use std::io::Cursor;
+
+    use crate::{sign, KeyPair};
+
+    let KeyPair { pk, sk } = KeyPair::generate_unencrypted_keypair().unwrap();
+    assert!(sign(Some(&pk), &sk, Cursor::new(b"data"), None, None).is_ok());
+
+    let KeyPair { pk: other_pk, .. } = KeyPair::generate_unencrypted_keypair().unwrap();
+    let mut other_keynum = pk.clone();
+    other_keynum.keynum_pk.keynum[0] ^= 1;
+    let mut other_key = pk.clone();
+    other_key.keynum_pk.pk[0] ^= 1;
+    for pk in [&other_pk, &other_keynum, &other_key] {
+        assert!(sign(Some(pk), &sk, Unreadable, None, None).is_err());
+    }
+}

@@ -29,6 +29,7 @@ use getrandom::fill as getrandom;
 pub use crate::constants::*;
 use crate::crypto::blake2b::Blake2b;
 use crate::crypto::ed25519;
+use crate::crypto::util::zeroize;
 pub use crate::errors::*;
 use crate::helpers::*;
 pub use crate::keypair::*;
@@ -82,6 +83,20 @@ where
             "Cannot sign with an encrypted secret key. The key must be decrypted first. Options include: SecretKeyBox::into_secret_key(password), SecretKey::from_box(box, password), SecretKey::from_file(path, password), or use KeyPair::generate_unencrypted_keypair() for passwordless keys.",
         ));
     }
+    let pk_mismatch = |pk: &PublicKey| {
+        PError::new(
+            ErrorKind::Verify,
+            format!(
+                "Could not verify signature with the provided public key ID: {:016X}",
+                load_u64_le(&pk.keynum_pk.keynum[..])
+            ),
+        )
+    };
+    if let Some(pk) = pk {
+        if PublicKey::from_secret_key(sk)? != *pk {
+            return Err(pk_mismatch(pk));
+        }
+    }
     let trusted_comment = match trusted_comment {
         Some(trusted_comment) => trusted_comment.to_string(),
         None => format!("timestamp:{}", unix_timestamp()),
@@ -97,26 +112,22 @@ where
     signature.sig_alg = SIGALG_PREHASHED;
 
     signature.keynum.copy_from_slice(&sk.keynum_sk.keynum[..]);
-    let mut z = vec![0; 64];
+    let mut z = [0u8; 128];
     getrandom(&mut z)?;
-    let signature_raw = ed25519::signature(&data, &sk.keynum_sk.sk, Some(&z));
+    let signature_raw = ed25519::signature(&data, &sk.keynum_sk.sk, Some(&z[..64]));
     signature.sig.copy_from_slice(&signature_raw[..]);
 
     let mut sig_and_trusted_comment: Vec<u8> = vec![];
     sig_and_trusted_comment.extend(signature.sig.iter());
     sig_and_trusted_comment.extend(trusted_comment.as_bytes().iter());
 
-    getrandom(&mut z)?;
-    let global_sig = ed25519::signature(&sig_and_trusted_comment, &sk.keynum_sk.sk, Some(&z));
+    let global_sig = ed25519::signature(&sig_and_trusted_comment, &sk.keynum_sk.sk, Some(&z[64..]));
+    zeroize(&mut z);
     if let Some(pk) = pk {
-        if !ed25519::verify(&sig_and_trusted_comment, &pk.keynum_pk.pk[..], &global_sig) {
-            return Err(PError::new(
-                ErrorKind::Verify,
-                format!(
-                    "Could not verify signature with the provided public key ID: {:016X}",
-                    load_u64_le(&pk.keynum_pk.keynum[..])
-                ),
-            ));
+        if !ed25519::verify(&data, &pk.keynum_pk.pk[..], &signature_raw)
+            || !ed25519::verify(&sig_and_trusted_comment, &pk.keynum_pk.pk[..], &global_sig)
+        {
+            return Err(pk_mismatch(pk));
         }
     }
     let signature_box = SignatureBox {
