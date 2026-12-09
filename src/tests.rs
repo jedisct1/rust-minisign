@@ -296,3 +296,37 @@ fn empty_password_key_sign_verify_roundtrip() {
     let signature_box = sign(None, &sk, Cursor::new(data), None, None).unwrap();
     verify(&pk, &signature_box, Cursor::new(data), true, false, false).unwrap();
 }
+
+#[test]
+fn hostile_scrypt_parameters() {
+    use crate::constants::N_LOG2_MAX;
+    use crate::helpers::raw_scrypt_params;
+    use crate::ErrorKind;
+
+    // The limits C minisign stores in its secret keys.
+    let params = raw_scrypt_params(1 << 30, 1 << 25, N_LOG2_MAX).unwrap();
+    assert_eq!((params.log_n(), params.r(), params.p()), (20, 8, 1));
+
+    // This used to make scrypt try to allocate about 137 GB.
+    let err = raw_scrypt_params(1 << 20, u64::MAX, N_LOG2_MAX).unwrap_err();
+    assert!(matches!(err.kind(), ErrorKind::KDF));
+}
+
+#[test]
+fn scrypt_memlimit_bounds() {
+    use crate::constants::MEMLIMIT_MAX;
+    use crate::helpers::store_u64_le;
+    use crate::{ErrorKind, KeyPair};
+
+    let KeyPair { mut sk, .. } =
+        KeyPair::generate_encrypted_keypair(Some("password".to_string())).unwrap();
+    for memlimit in [0, 1023, MEMLIMIT_MAX as u64 + 1, u64::MAX] {
+        sk.kdf_memlimit_le = store_u64_le(memlimit);
+        let err = sk
+            .to_box(None)
+            .unwrap()
+            .into_secret_key(Some("password".to_string()))
+            .unwrap_err();
+        assert!(matches!(err.kind(), ErrorKind::KDF));
+    }
+}

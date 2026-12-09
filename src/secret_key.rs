@@ -1,4 +1,5 @@
 use std::cmp;
+use std::convert::TryFrom;
 use std::fmt::{self, Formatter};
 use std::fs;
 use std::io::{self, Write};
@@ -141,14 +142,23 @@ impl SecretKey {
         }
     }
 
+    fn scrypt_params(&self) -> Result<scrypt::Params> {
+        let opslimit = load_u64_le(&self.kdf_opslimit_le);
+        let memlimit = usize::try_from(load_u64_le(&self.kdf_memlimit_le))
+            .ok()
+            .filter(|memlimit| (1024..=MEMLIMIT_MAX).contains(memlimit))
+            .ok_or_else(|| {
+                PError::new(
+                    ErrorKind::KDF,
+                    "The secret key has invalid scrypt parameters, the key file may be corrupted",
+                )
+            })?;
+        raw_scrypt_params(memlimit, opslimit, N_LOG2_MAX)
+    }
+
     pub(crate) fn encrypt(mut self, password: &[u8]) -> Result<SecretKey> {
         let mut stream = [0u8; CHK_BYTES + SECRETKEY_BYTES + KEYNUM_BYTES];
-        let opslimit = load_u64_le(&self.kdf_opslimit_le);
-        let memlimit = load_u64_le(&self.kdf_memlimit_le) as usize;
-        if memlimit > MEMLIMIT_MAX {
-            return Err(PError::new(ErrorKind::KDF, "scrypt parameters too high"));
-        }
-        let params = raw_scrypt_params(memlimit, opslimit, N_LOG2_MAX)?;
+        let params = self.scrypt_params()?;
         scrypt::scrypt(password, &self.kdf_salt, &params, &mut stream)?;
         self.xor_keynum(&stream);
         zeroize(&mut stream);

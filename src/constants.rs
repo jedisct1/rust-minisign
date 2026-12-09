@@ -31,6 +31,8 @@ pub(crate) const PASSWORD_MAXBYTES: usize = 1024;
 pub(crate) const PK_B64_ENCODED_LEN: usize = 56;
 pub(crate) const PREHASH_BYTES: usize = 64;
 pub(crate) const PUBLICKEY_BYTES: usize = 32;
+// Stops a hostile key file from making scrypt allocate gigabytes.
+pub(crate) const SCRYPT_P_MAX: u32 = 1024;
 pub(crate) const SECRETKEY_BYTES: usize = 64;
 pub(crate) const SECRETKEY_DEFAULT_COMMENT: &str = "rsign encrypted secret key";
 pub(crate) const SECRETKEY_ENCODED_BYTES: usize =
