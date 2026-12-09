@@ -14,4 +14,5 @@ mod sha512;
 
 pub mod blake2b;
 pub mod ed25519;
+pub mod slh_dsa;
 pub mod util;
