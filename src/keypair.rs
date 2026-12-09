@@ -4,6 +4,7 @@ use getrandom::fill as getrandom;
 
 use crate::constants::*;
 use crate::crypto::ed25519;
+use crate::crypto::util::Zeroizing;
 use crate::errors::*;
 use crate::helpers::*;
 use crate::keynum::*;
@@ -63,6 +64,10 @@ impl KeyPair {
     /// A key can be converted to a box in order to be serialized and saved.
     /// Ex: `pk.to_box()?.to_bytes()`
     pub fn generate_encrypted_keypair(password: Option<String>) -> Result<Self> {
+        Self::generate_encrypted_keypair_(password.map(Zeroizing::from))
+    }
+
+    fn generate_encrypted_keypair_(password: Option<Zeroizing>) -> Result<Self> {
         let KeyPair { pk, mut sk } = Self::generate_unencrypted_keypair()?;
 
         let opslimit = OPSLIMIT;
@@ -84,9 +89,9 @@ impl KeyPair {
                     io::stdout(),
                     "Please enter a password to protect the secret key."
                 )?;
-                let password = get_password("Password: ")?;
-                let password2 = get_password("Password (one more time): ")?;
-                if password != password2 {
+                let password = Zeroizing::from(get_password("Password: ")?);
+                let password2 = Zeroizing::from(get_password("Password (one more time): ")?);
+                if password.0 != password2.0 {
                     return Err(PError::new(ErrorKind::Generate, "passwords don't match!"));
                 }
                 write!(
@@ -98,7 +103,7 @@ impl KeyPair {
                 password
             }
         };
-        sk = sk.encrypt(password)?;
+        sk = sk.encrypt(&password.0)?;
         if interactive {
             writeln!(io::stdout(), "done").map_err(|e| PError::new(ErrorKind::Io, e))?;
         }
@@ -123,7 +128,8 @@ impl KeyPair {
         W: Write,
         X: Write,
     {
-        let KeyPair { pk, sk } = Self::generate_encrypted_keypair(password)?;
+        let password = password.map(Zeroizing::from);
+        let KeyPair { pk, sk } = Self::generate_encrypted_keypair_(password)?;
         pk_writer.write_all(&pk.to_box()?.to_bytes())?;
         pk_writer.flush()?;
 
@@ -160,7 +166,8 @@ impl KeyPair {
         pk_writer.write_all(&pk.to_bytes())?;
         pk_writer.flush()?;
 
-        sk_writer.write_all(&sk.to_bytes())?;
+        let sk_bytes = Zeroizing(sk.to_bytes());
+        sk_writer.write_all(&sk_bytes.0)?;
         sk_writer.flush()?;
 
         Ok(KeyPair { pk, sk })

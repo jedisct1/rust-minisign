@@ -9,7 +9,7 @@ use ct_codecs::{Base64, Decoder, Encoder};
 
 use crate::constants::*;
 use crate::crypto::blake2b::Blake2b;
-use crate::crypto::util::{fixed_time_eq, zeroize};
+use crate::crypto::util::{fixed_time_eq, zeroize, Zeroizing};
 use crate::errors::*;
 use crate::helpers::*;
 use crate::keynum::*;
@@ -141,7 +141,7 @@ impl SecretKey {
         }
     }
 
-    pub(crate) fn encrypt(mut self, password: String) -> Result<SecretKey> {
+    pub(crate) fn encrypt(mut self, password: &[u8]) -> Result<SecretKey> {
         let mut stream = [0u8; CHK_BYTES + SECRETKEY_BYTES + KEYNUM_BYTES];
         let opslimit = load_u64_le(&self.kdf_opslimit_le);
         let memlimit = load_u64_le(&self.kdf_memlimit_le) as usize;
@@ -149,7 +149,7 @@ impl SecretKey {
             return Err(PError::new(ErrorKind::KDF, "scrypt parameters too high"));
         }
         let params = raw_scrypt_params(memlimit, opslimit, N_LOG2_MAX)?;
-        scrypt::scrypt(password.as_bytes(), &self.kdf_salt, &params, &mut stream)?;
+        scrypt::scrypt(password, &self.kdf_salt, &params, &mut stream)?;
         self.xor_keynum(&stream);
         zeroize(&mut stream);
         Ok(self)
@@ -234,7 +234,7 @@ impl SecretKey {
 
     fn from_box_(
         sk_box: SecretKeyBox,
-        password: Option<String>,
+        password: Option<Zeroizing>,
         unencrypted_key: bool,
     ) -> Result<SecretKey> {
         let s = String::from(sk_box);
@@ -279,7 +279,7 @@ impl SecretKey {
             let password = match password {
                 Some(password) => password,
                 None => {
-                    let password = get_password("Password: ")?;
+                    let password = Zeroizing::from(get_password("Password: ")?);
                     write!(
                         io::stdout(),
                         "Deriving a key from the password and decrypting the secret key... "
@@ -289,7 +289,7 @@ impl SecretKey {
                     password
                 }
             };
-            sk = sk.encrypt(password)?;
+            sk = sk.encrypt(&password.0)?;
             if interactive {
                 writeln!(io::stdout(), "done").map_err(|e| PError::new(ErrorKind::Io, e))?
             }
@@ -314,7 +314,7 @@ impl SecretKey {
     /// Convert a `SecretKeyBox` to a `SecretKey`.
     /// If `password` is `None`, a password is going to be prompted interactively.
     pub fn from_box(sk_box: SecretKeyBox, password: Option<String>) -> Result<SecretKey> {
-        Self::from_box_(sk_box, password, false)
+        Self::from_box_(sk_box, password.map(Zeroizing::from), false)
     }
 
     /// Convert an unencrypted `SecretKeyBox` to an unencrypted `SecretKey`.
@@ -355,6 +355,7 @@ impl SecretKey {
 
     /// Load a `SecretKeyBox` from a file, and returns a `SecretKey` from it.
     pub fn from_file<P: AsRef<Path>>(sk_path: P, password: Option<String>) -> Result<SecretKey> {
+        let password = password.map(Zeroizing::from);
         let s = String::from_utf8(fs::read(sk_path)?).map_err(|e| {
             zeroize(&mut e.into_bytes());
             PError::new(
@@ -362,7 +363,7 @@ impl SecretKey {
                 "The secret key file is not valid text, it may be corrupted",
             )
         })?;
-        SecretKey::from_box(s.into(), password)
+        Self::from_box_(s.into(), password, false)
     }
 }
 

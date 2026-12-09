@@ -18,3 +18,17 @@ pub fn zeroize(buf: &mut [u8]) {
     buf.fill(0);
     std::hint::black_box(buf);
 }
+
+pub(crate) struct Zeroizing(pub(crate) Vec<u8>);
+
+impl From<String> for Zeroizing {
+    fn from(s: String) -> Self {
+        Zeroizing(s.into_bytes())
+    }
+}
+
+impl Drop for Zeroizing {
+    fn drop(&mut self) {
+        zeroize(&mut self.0);
+    }
+}
