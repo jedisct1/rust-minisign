@@ -1,6 +1,6 @@
 use std::cmp;
 use std::convert::{TryFrom, TryInto};
-use std::fmt::Write as fmtWrite;
+use std::fmt::{self, Write as fmtWrite};
 use std::fs;
 use std::path::Path;
 
@@ -10,6 +10,52 @@ use crate::errors::*;
 use crate::helpers::*;
 use crate::keynum::*;
 use crate::{constants::*, SecretKey};
+
+/// A signature algorithm.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeyAlgorithm {
+    /// SLH-DSA-SHA2-128s, the post-quantum algorithm introduced in minisign 2.
+    /// Signatures are 7856 bytes long.
+    #[default]
+    SlhDsa,
+    /// Ed25519, supported by every minisign version.
+    Ed25519,
+}
+
+impl fmt::Display for KeyAlgorithm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            KeyAlgorithm::SlhDsa => "SLH-DSA",
+            KeyAlgorithm::Ed25519 => "Ed25519",
+        })
+    }
+}
+
+impl KeyAlgorithm {
+    /// The default file name suffix for signatures made with this algorithm.
+    pub fn signature_suffix(&self) -> &'static str {
+        match self {
+            KeyAlgorithm::SlhDsa => SIG_SUFFIX2,
+            KeyAlgorithm::Ed25519 => SIG_SUFFIX,
+        }
+    }
+
+    pub(crate) fn sig_alg(&self) -> [u8; TWOBYTES] {
+        match self {
+            KeyAlgorithm::SlhDsa => SIGALG_SLHDSA,
+            KeyAlgorithm::Ed25519 => SIGALG,
+        }
+    }
+
+    // Expects a tag that was already validated.
+    pub(crate) fn from_sig_alg(sig_alg: [u8; TWOBYTES]) -> KeyAlgorithm {
+        if sig_alg == SIGALG_SLHDSA {
+            KeyAlgorithm::SlhDsa
+        } else {
+            KeyAlgorithm::Ed25519
+        }
+    }
+}
 
 /// A public key and its metadata.
 ///
@@ -83,6 +129,11 @@ impl PublicKey {
         &self.keynum_pk.keynum[..]
     }
 
+    /// The signature algorithm this key verifies.
+    pub fn algorithm(&self) -> KeyAlgorithm {
+        KeyAlgorithm::from_sig_alg(self.sig_alg)
+    }
+
     /// Deserialize a `PublicKey`.
     ///
     /// For storage, a `PublicKeyBox` is usually what you need instead.
@@ -94,7 +145,7 @@ impl PublicKey {
             ));
         }
         let sig_alg: [u8; TWOBYTES] = buf[..TWOBYTES].try_into().unwrap();
-        if sig_alg != SIGALG {
+        if sig_alg != SIGALG && sig_alg != SIGALG_SLHDSA {
             return Err(PError::new(
                 ErrorKind::Encoding,
                 "Unsupported public key algorithm",
@@ -167,8 +218,12 @@ impl PublicKey {
 
     /// Convert a `PublicKey` to a `PublicKeyBox`.
     pub fn to_box(&self) -> Result<PublicKeyBox> {
+        let name = match self.algorithm() {
+            KeyAlgorithm::SlhDsa => "minisign2",
+            KeyAlgorithm::Ed25519 => "minisign",
+        };
         let mut s = String::new();
-        write!(s, "{COMMENT_PREFIX}minisign public key: ")?;
+        write!(s, "{COMMENT_PREFIX}{name} public key: ")?;
         writeln!(s, "{:016X}", load_u64_le(&self.keynum_pk.keynum[..]))?;
         writeln!(s, "{}", self.to_base64())?;
         Ok(s.into())

@@ -15,6 +15,7 @@ use crate::crypto::util::{fixed_time_eq, zeroize, Zeroizing};
 use crate::errors::*;
 use crate::helpers::*;
 use crate::keynum::*;
+use crate::public_key::KeyAlgorithm;
 use crate::Result;
 
 /// A secret key and its metadata.
@@ -145,11 +146,15 @@ impl SecretKey {
         fixed_time_eq(&self.read_checksum(), &self.keynum_sk.chk)
     }
 
-    // minisign 0.12 -W wrote unencrypted keys with an all-zero checksum.
+    // minisign 0.12 -W wrote unencrypted Ed25519 keys with an all-zero checksum.
     fn is_valid_plaintext(&self, allow_zero_checksum: bool) -> bool {
-        let zero_checksum = allow_zero_checksum && self.keynum_sk.chk == [0u8; CHK_BYTES];
+        let zero_checksum =
+            allow_zero_checksum && self.sig_alg == SIGALG && self.keynum_sk.chk == [0u8; CHK_BYTES];
         if !zero_checksum && !self.checksum_matches() {
             return false;
+        }
+        if self.sig_alg != SIGALG {
+            return true;
         }
         let (mut derived_sk, derived_pk) = ed25519::keypair(&self.keynum_sk.sk[..32]);
         zeroize(&mut derived_sk);
@@ -182,6 +187,11 @@ impl SecretKey {
     /// The key identifier of this secret key.
     pub fn keynum(&self) -> &[u8] {
         &self.keynum_sk.keynum[..]
+    }
+
+    /// The signature algorithm this key signs with.
+    pub fn algorithm(&self) -> KeyAlgorithm {
+        KeyAlgorithm::from_sig_alg(self.sig_alg)
     }
 
     /// Returns `true` if this secret key is encrypted and requires a password to use.
@@ -225,7 +235,7 @@ impl SecretKey {
         buf.read_exact(&mut sk.keynum_sk.sk)?;
         buf.read_exact(&mut sk.keynum_sk.chk)?;
 
-        if sk.sig_alg != SIGALG {
+        if sk.sig_alg != SIGALG && sk.sig_alg != SIGALG_SLHDSA {
             return Err(PError::new(
                 ErrorKind::Encoding,
                 "Unsupported secret key algorithm",
@@ -350,7 +360,10 @@ impl SecretKey {
                 validate_untrusted_comment(comment)?;
                 comment
             }
-            None => SECRETKEY_DEFAULT_COMMENT,
+            None => match self.algorithm() {
+                KeyAlgorithm::SlhDsa => SECRETKEY_DEFAULT_COMMENT2,
+                KeyAlgorithm::Ed25519 => SECRETKEY_DEFAULT_COMMENT,
+            },
         };
         let encoded = self.to_base64();
         // Growing it could leave copies of the key in freed memory.

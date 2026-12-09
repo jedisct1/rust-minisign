@@ -8,6 +8,7 @@ use ct_codecs::{Base64, Decoder, Encoder};
 use crate::constants::*;
 use crate::errors::*;
 use crate::helpers::*;
+use crate::public_key::KeyAlgorithm;
 use crate::signature::*;
 
 fn decode_line<'t>(buf: &'t mut [u8], line: &str, length_error: &'static str) -> Result<&'t [u8]> {
@@ -48,6 +49,11 @@ impl SignatureBox {
         self.signature.is_prehashed()
     }
 
+    /// The algorithm the signature was made with.
+    pub fn algorithm(&self) -> KeyAlgorithm {
+        self.signature.algorithm()
+    }
+
     /// The untrusted comment present in the signature.
     pub fn untrusted_comment(&self) -> Result<String> {
         Ok(self.untrusted_comment.clone())
@@ -85,7 +91,7 @@ impl SignatureBox {
         }
         let untrusted_comment = untrusted_comment[COMMENT_PREFIX.len()..].to_string();
         validate_untrusted_comment(&untrusted_comment)?;
-        let mut sig_bytes = [0u8; 2 + KEYNUM_BYTES + ED25519_SIGNATURE_BYTES];
+        let mut sig_bytes = [0u8; 2 + KEYNUM_BYTES + SLHDSA_SIGNATURE_BYTES];
         let signature = Signature::from_bytes(decode_line(
             &mut sig_bytes,
             signature_str,
@@ -100,20 +106,28 @@ impl SignatureBox {
         // Signed verbatim, so it must not be trimmed.
         let trusted_comment = trusted_comment[TRUSTED_COMMENT_PREFIX_LEN..].to_string();
         validate_trusted_comment(&trusted_comment)?;
-        let line = lines
-            .next()
-            .ok_or_else(|| PError::new(ErrorKind::Io, "Missing global signature"))?;
-        let length_error =
-            "Invalid global signature length, the signature may be truncated or corrupted";
-        let mut global_sig = [0u8; ED25519_SIGNATURE_BYTES];
-        if decode_line(&mut global_sig, line, length_error)?.len() != ED25519_SIGNATURE_BYTES {
-            return Err(PError::new(ErrorKind::Encoding, length_error));
-        }
+        let global_sig = match signature.sig {
+            SignatureBytes::SlhDsa(_) => None,
+            SignatureBytes::Ed25519(_) => {
+                let line = lines
+                    .next()
+                    .ok_or_else(|| PError::new(ErrorKind::Io, "Missing global signature"))?;
+                let length_error =
+                    "Invalid global signature length, the signature may be truncated or corrupted";
+                let mut global_sig = [0u8; ED25519_SIGNATURE_BYTES];
+                if decode_line(&mut global_sig, line, length_error)?.len()
+                    != ED25519_SIGNATURE_BYTES
+                {
+                    return Err(PError::new(ErrorKind::Encoding, length_error));
+                }
+                Some(global_sig)
+            }
+        };
         Ok(SignatureBox {
             untrusted_comment,
             signature,
             trusted_comment: Some(trusted_comment),
-            global_sig: Some(global_sig),
+            global_sig,
         })
     }
 

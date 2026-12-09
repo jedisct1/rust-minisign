@@ -19,14 +19,15 @@ For a minimal crate that only verifies signatures, check out [minisign-verify](h
 ## Example
 
 ```rust
-use minisign::{KeyPair, PublicKeyBox, SecretKeyBox, SignatureBox};
+use minisign::{KeyAlgorithm, KeyPair, PublicKeyBox, SecretKeyBox, SignatureBox};
 use std::io::Cursor;
 
 // Generate and return a new key pair
 // The key is encrypted using a password.
 // If `None` is given, the password will be asked for interactively.
 let KeyPair { pk, sk } =
-    KeyPair::generate_encrypted_keypair(Some("key password".to_string())).unwrap();
+    KeyPair::generate_encrypted_keypair(KeyAlgorithm::default(), Some("key password".to_string()))
+        .unwrap();
 
 // In order to be stored to disk, keys have to be converted to "boxes".
 // A box is just a container, with some metadata about its content.

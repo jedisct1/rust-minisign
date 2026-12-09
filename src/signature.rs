@@ -4,12 +4,28 @@ use ct_codecs::{Base64, Encoder};
 
 use crate::constants::*;
 use crate::errors::*;
+use crate::public_key::KeyAlgorithm;
+
+#[derive(Clone)]
+pub(crate) enum SignatureBytes {
+    Ed25519([u8; ED25519_SIGNATURE_BYTES]),
+    SlhDsa(Box<[u8; SLHDSA_SIGNATURE_BYTES]>),
+}
+
+impl SignatureBytes {
+    pub fn as_slice(&self) -> &[u8] {
+        match self {
+            SignatureBytes::Ed25519(sig) => sig,
+            SignatureBytes::SlhDsa(sig) => &sig[..],
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct Signature {
     pub sig_alg: [u8; TWOBYTES],
     pub keynum: [u8; KEYNUM_BYTES],
-    pub sig: [u8; ED25519_SIGNATURE_BYTES],
+    pub sig: SignatureBytes,
 }
 
 impl Signature {
@@ -17,11 +33,16 @@ impl Signature {
         self.sig_alg != SIGALG
     }
 
+    pub fn algorithm(&self) -> KeyAlgorithm {
+        KeyAlgorithm::from_sig_alg(self.sig_alg)
+    }
+
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut v: Vec<u8> = Vec::with_capacity(2 + KEYNUM_BYTES + ED25519_SIGNATURE_BYTES);
+        let sig = self.sig.as_slice();
+        let mut v: Vec<u8> = Vec::with_capacity(2 + KEYNUM_BYTES + sig.len());
         v.extend(self.sig_alg);
         v.extend(self.keynum);
-        v.extend(self.sig);
+        v.extend(sig);
         v
     }
 
@@ -40,9 +61,12 @@ impl Signature {
         let keynum: [u8; KEYNUM_BYTES] = header[2..].try_into().unwrap();
         let sig = match sig_alg {
             SIGALG | SIGALG_PREHASHED if sig.len() == ED25519_SIGNATURE_BYTES => {
-                sig.try_into().unwrap()
+                SignatureBytes::Ed25519(sig.try_into().unwrap())
             }
-            SIGALG | SIGALG_PREHASHED => return Err(invalid_length()),
+            SIGALG_SLHDSA if sig.len() == SLHDSA_SIGNATURE_BYTES => {
+                SignatureBytes::SlhDsa(Box::new(sig.try_into().unwrap()))
+            }
+            SIGALG | SIGALG_PREHASHED | SIGALG_SLHDSA => return Err(invalid_length()),
             _ => {
                 return Err(PError::new(
                     ErrorKind::Verify,

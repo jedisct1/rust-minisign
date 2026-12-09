@@ -25,11 +25,12 @@ mod tests;
 use std::io::{self, Read, Seek, Write};
 
 use getrandom::fill as getrandom;
+use sha2::{Digest, Sha256};
 
 pub use crate::constants::*;
 use crate::crypto::blake2b::Blake2b;
-use crate::crypto::ed25519;
 use crate::crypto::util::zeroize;
+use crate::crypto::{ed25519, slh_dsa};
 pub use crate::errors::*;
 use crate::helpers::*;
 pub use crate::keypair::*;
@@ -39,22 +40,40 @@ use crate::signature::*;
 pub use crate::signature_bones::*;
 pub use crate::signature_box::*;
 
+fn read_chunks<R>(data_reader: &mut R, mut f: impl FnMut(&[u8])) -> Result<()>
+where
+    R: Read,
+{
+    let mut buf = vec![0u8; 65536];
+    loop {
+        let len = data_reader.read(&mut buf)?;
+        if len == 0 {
+            return Ok(());
+        }
+        f(&buf[..len]);
+    }
+}
+
 fn prehash<R>(data_reader: &mut R) -> Result<Vec<u8>>
 where
     R: Read,
 {
     let mut h = vec![0u8; PREHASH_BYTES];
-    let mut buf = vec![0u8; 65536];
     let mut state = Blake2b::new(PREHASH_BYTES);
-    loop {
-        let len = data_reader.read(&mut buf)?;
-        if len == 0 {
-            break;
-        }
-        state.update(&buf[..len]);
-    }
+    read_chunks(data_reader, |chunk| state.update(chunk))?;
     state.finalize(&mut h);
     Ok(h)
+}
+
+fn slhdsa_message<R>(data_reader: &mut R, trusted_comment: &str) -> Result<Vec<u8>>
+where
+    R: Read,
+{
+    let mut state = Sha256::new();
+    read_chunks(data_reader, |chunk| state.update(chunk))?;
+    let mut message = state.finalize().to_vec();
+    message.extend_from_slice(trusted_comment.as_bytes());
+    Ok(message)
 }
 
 fn global_sig_message(sig: &[u8], trusted_comment: &str) -> Vec<u8> {
@@ -69,7 +88,8 @@ fn global_sig_message(sig: &[u8], trusted_comment: &str) -> Vec<u8> {
 ///   the original key pair.
 /// * `sk` - the secret key
 /// * `data_reader` - the source of the data to be signed
-/// * `trusted_comment` - overrides the default trusted comment
+/// * `trusted_comment` - overrides the default trusted comment, which includes the current time.
+///   `wasm32-unknown-unknown` has no clock, so a trusted comment must be given there.
 /// * `untrusted_comment` - overrides the default untrusted comment
 pub fn sign<R>(
     pk: Option<&PublicKey>,
@@ -84,7 +104,7 @@ where
     if sk.is_encrypted() {
         return Err(PError::new(
             ErrorKind::EncryptedKey,
-            "Cannot sign with an encrypted secret key. The key must be decrypted first. Options include: SecretKeyBox::into_secret_key(password), SecretKey::from_box(box, password), SecretKey::from_file(path, password), or use KeyPair::generate_unencrypted_keypair() for passwordless keys.",
+            "Cannot sign with an encrypted secret key. The key must be decrypted first. Options include: SecretKeyBox::into_secret_key(password), SecretKey::from_box(box, password), SecretKey::from_file(path, password), or use KeyPair::generate_unencrypted_keypair(alg) for passwordless keys.",
         ));
     }
     let pk_mismatch = |pk: &PublicKey| {
@@ -108,10 +128,38 @@ where
     validate_trusted_comment(&trusted_comment)?;
     let untrusted_comment = match untrusted_comment {
         Some(untrusted_comment) => untrusted_comment.to_string(),
-        None => DEFAULT_COMMENT.to_string(),
+        None => match sk.algorithm() {
+            KeyAlgorithm::SlhDsa => DEFAULT_COMMENT2.to_string(),
+            KeyAlgorithm::Ed25519 => DEFAULT_COMMENT.to_string(),
+        },
     };
     validate_untrusted_comment(&untrusted_comment)?;
     let keynum = sk.keynum_sk.keynum;
+
+    if sk.algorithm() == KeyAlgorithm::SlhDsa {
+        let message = slhdsa_message(&mut data_reader, &trusted_comment)?;
+        let mut rnd = [0u8; SLHDSA_RND_BYTES];
+        getrandom(&mut rnd)?;
+        // slh_dsa::sign() already verifies the signature.
+        let sig = slh_dsa::sign(&sk.keynum_sk.sk, &message, SLHDSA_CTX, Some(&rnd));
+        zeroize(&mut rnd);
+        let sig = sig.ok_or_else(|| {
+            PError::new(
+                ErrorKind::Sign,
+                "Could not compute a valid signature, the secret key may be corrupted",
+            )
+        })?;
+        return Ok(SignatureBox {
+            untrusted_comment,
+            signature: Signature {
+                sig_alg: SIGALG_SLHDSA,
+                keynum,
+                sig: SignatureBytes::SlhDsa(sig),
+            },
+            trusted_comment: Some(trusted_comment),
+            global_sig: None,
+        });
+    }
 
     let data = prehash(&mut data_reader)?;
     let mut z = [0u8; 128];
@@ -133,7 +181,7 @@ where
         signature: Signature {
             sig_alg: SIGALG_PREHASHED,
             keynum,
-            sig: signature_raw,
+            sig: SignatureBytes::Ed25519(signature_raw),
         },
         trusted_comment: Some(trusted_comment),
         global_sig: Some(global_sig),
@@ -163,6 +211,17 @@ pub fn verify<R>(
 where
     R: Read + Seek,
 {
+    // SLH-DSA public keys can also be valid Ed25519 keys, so the algorithms have to match.
+    if pk.algorithm() != signature_box.algorithm() {
+        return Err(PError::new(
+            ErrorKind::Verify,
+            format!(
+                "This is an {} signature, but the public key is an {} key",
+                signature_box.algorithm(),
+                pk.algorithm()
+            ),
+        ));
+    }
     let sig = &signature_box.signature;
     if sig.keynum != pk.keynum_pk.keynum {
         return Err(PError::new(
@@ -186,37 +245,56 @@ where
     } else {
         0
     };
-    let data = if signature_box.is_prehashed() {
-        prehash(&mut data_reader)?
-    } else {
-        let mut data = vec![];
-        data_reader.read_to_end(&mut data)?;
-        data
-    };
-    if !ed25519::verify(&data, &pk.keynum_pk.pk, &sig.sig) {
-        return Err(PError::new(
+    let inconsistent = || {
+        PError::new(
             ErrorKind::Verify,
-            "Signature verification failed",
-        ));
-    }
-    match (&signature_box.trusted_comment, &signature_box.global_sig) {
-        (Some(trusted_comment), Some(global_sig)) => {
-            let message = global_sig_message(&sig.sig, trusted_comment);
-            if !ed25519::verify(&message, &pk.keynum_pk.pk, global_sig) {
+            "Inconsistent signature presence for trusted comment presence",
+        )
+    };
+    match &sig.sig {
+        SignatureBytes::SlhDsa(sig) => {
+            let trusted_comment = match (&signature_box.trusted_comment, &signature_box.global_sig)
+            {
+                (Some(trusted_comment), None) => trusted_comment,
+                _ => return Err(inconsistent()),
+            };
+            let message = slhdsa_message(&mut data_reader, trusted_comment)?;
+            if !slh_dsa::verify(&pk.keynum_pk.pk, &message, SLHDSA_CTX, &sig[..]) {
                 return Err(PError::new(
                     ErrorKind::Verify,
-                    "Comment signature verification failed",
+                    "Signature verification failed",
                 ));
             }
         }
-        (None, None) => {}
-        _ => {
-            return Err(PError::new(
-                ErrorKind::Verify,
-                "Inconsistent signature presence for trusted comment presence",
-            ))
+        SignatureBytes::Ed25519(sig) => {
+            let data = if signature_box.is_prehashed() {
+                prehash(&mut data_reader)?
+            } else {
+                let mut data = vec![];
+                data_reader.read_to_end(&mut data)?;
+                data
+            };
+            if !ed25519::verify(&data, &pk.keynum_pk.pk, sig) {
+                return Err(PError::new(
+                    ErrorKind::Verify,
+                    "Signature verification failed",
+                ));
+            }
+            match (&signature_box.trusted_comment, &signature_box.global_sig) {
+                (Some(trusted_comment), Some(global_sig)) => {
+                    let message = global_sig_message(sig, trusted_comment);
+                    if !ed25519::verify(&message, &pk.keynum_pk.pk, global_sig) {
+                        return Err(PError::new(
+                            ErrorKind::Verify,
+                            "Comment signature verification failed",
+                        ));
+                    }
+                }
+                (None, None) => {}
+                _ => return Err(inconsistent()),
+            }
         }
-    };
+    }
     if !quiet {
         eprintln!("Signature and comment signature verified");
         if let Some(trusted_comment) = &signature_box.trusted_comment {
