@@ -7,6 +7,7 @@ use ct_codecs::{Base64, Decoder, Encoder};
 
 use crate::constants::*;
 use crate::errors::*;
+use crate::helpers::*;
 use crate::signature::*;
 
 /// A signature, as well as the metadata required to verify it.
@@ -96,6 +97,7 @@ impl SignatureBox {
             ));
         }
         let untrusted_comment = untrusted_comment[COMMENT_PREFIX.len()..].to_string();
+        validate_untrusted_comment(&untrusted_comment)?;
         let sig_bytes = Base64::decode_to_vec(signature_str.trim().as_bytes(), None)
             .map_err(|e| PError::new(ErrorKind::Io, e))?;
         let signature = Signature::from_bytes(&sig_bytes)?;
@@ -118,6 +120,7 @@ impl SignatureBox {
         let _ = trusted_comment_str
             .drain(..TRUSTED_COMMENT_PREFIX_LEN)
             .count();
+        validate_trusted_comment(&trusted_comment_str)?;
         let mut sig_and_trusted_comment = signature.sig.to_vec();
         sig_and_trusted_comment.extend_from_slice(trusted_comment_str.trim().as_bytes());
         let global_sig = Base64::decode_to_vec(global_sig.trim().as_bytes(), None)

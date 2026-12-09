@@ -74,6 +74,30 @@ pub fn raw_scrypt_params(memlimit: usize, opslimit: u64, n_log2_max: u8) -> Resu
     scrypt::Params::new(n_log2, r, p).map_err(Into::into)
 }
 
+pub(crate) fn is_printable(s: &str) -> bool {
+    s.chars().all(|c| c == '\t' || !c.is_control())
+}
+
+pub(crate) fn validate_untrusted_comment(comment: &str) -> Result<()> {
+    if comment.contains(['\r', '\n']) || comment.len() > UNTRUSTED_COMMENT_MAXBYTES {
+        return Err(PError::new(
+            ErrorKind::Misc,
+            "the untrusted comment must be a single line of up to 1002 bytes",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_trusted_comment(comment: &str) -> Result<()> {
+    if !is_printable(comment) || comment.len() > TRUSTED_COMMENT_MAXBYTES {
+        return Err(PError::new(
+            ErrorKind::Misc,
+            "the trusted comment must be a single line of printable text of up to 8172 bytes",
+        ));
+    }
+    Ok(())
+}
+
 pub fn get_password(prompt: &str) -> Result<String> {
     let pwd = prompt_password(prompt)?;
     if pwd.is_empty() {

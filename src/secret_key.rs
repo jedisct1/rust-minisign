@@ -345,7 +345,13 @@ impl SecretKey {
 
     /// Convert a `SecretKey` to a `SecretKeyBox`.
     pub fn to_box(&self, comment: Option<&str>) -> Result<SecretKeyBox> {
-        let comment = comment.unwrap_or(SECRETKEY_DEFAULT_COMMENT);
+        let comment = match comment {
+            Some(comment) => {
+                validate_untrusted_comment(comment)?;
+                comment
+            }
+            None => SECRETKEY_DEFAULT_COMMENT,
+        };
         let encoded = self.to_base64();
         // Growing it could leave copies of the key in freed memory.
         let mut s = String::with_capacity(COMMENT_PREFIX.len() + comment.len() + encoded.len() + 2);

@@ -82,15 +82,17 @@ where
             "Cannot sign with an encrypted secret key. The key must be decrypted first. Options include: SecretKeyBox::into_secret_key(password), SecretKey::from_box(box, password), SecretKey::from_file(path, password), or use KeyPair::generate_unencrypted_keypair() for passwordless keys.",
         ));
     }
-    let data = prehash(&mut data_reader)?;
     let trusted_comment = match trusted_comment {
         Some(trusted_comment) => trusted_comment.to_string(),
         None => format!("timestamp:{}", unix_timestamp()),
     };
+    validate_trusted_comment(&trusted_comment)?;
     let untrusted_comment = match untrusted_comment {
         Some(untrusted_comment) => untrusted_comment.to_string(),
         None => DEFAULT_COMMENT.to_string(),
     };
+    validate_untrusted_comment(&untrusted_comment)?;
+    let data = prehash(&mut data_reader)?;
     let mut signature = Signature::default();
     signature.sig_alg = SIGALG_PREHASHED;
 

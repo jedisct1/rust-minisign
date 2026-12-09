@@ -449,3 +449,84 @@ fn fallible_box_conversions() {
     );
     assert!(SignatureBox::try_from("garbage".to_string()).is_err());
 }
+
+#[test]
+fn comment_handling() {
+    use std::io::Cursor;
+
+    use crate::{sign, verify, KeyPair, SignatureBox};
+
+    let KeyPair { pk, sk } = KeyPair::generate_unencrypted_keypair().unwrap();
+    let signs = |trusted: &str, untrusted: &str| {
+        sign(
+            None,
+            &sk,
+            Cursor::new(b"data"),
+            Some(trusted),
+            Some(untrusted),
+        )
+        .is_ok()
+    };
+    assert!(signs("", ""));
+    assert!(signs(&"t".repeat(8172), &"u".repeat(1002)));
+    assert!(!signs(&"t".repeat(8173), "u"));
+    assert!(!signs("t", &"u".repeat(1003)));
+    for bad in ["a\nb", "a\rb", "a\u{7f}b", "a\u{85}b", "a\u{0}b"] {
+        assert!(!signs(bad, "u"));
+    }
+    assert!(!signs("t", "a\nb"));
+    assert!(!signs("t", "a\rb"));
+
+    let (pk, sk) = (&pk, &sk);
+    let s = sign(None, sk, Cursor::new(b"data"), Some(""), None)
+        .unwrap()
+        .into_string();
+    let signature_box = SignatureBox::from_string(&s).unwrap();
+    assert_eq!(signature_box.trusted_comment().unwrap(), "");
+    verify(pk, &signature_box, Cursor::new(b"data"), true, false, false).unwrap();
+
+    let rest = s.split_once('\n').unwrap().1;
+    for (len, ok) in [(1002, true), (1003, false)] {
+        let long = format!("untrusted comment: {}\n{rest}", "u".repeat(len));
+        assert_eq!(SignatureBox::from_string(&long).is_ok(), ok);
+    }
+    let lines: Vec<&str> = s.lines().collect();
+    let with_trusted_comment = |comment: &str| {
+        let mut lines = lines.clone();
+        let line = format!("trusted comment: {comment}");
+        lines[2] = &line;
+        SignatureBox::from_string(&lines.join("\n"))
+    };
+    let tampered = with_trusted_comment("timestamp:0").unwrap();
+    assert!(verify(pk, &tampered, Cursor::new(b"data"), true, false, false).is_err());
+    assert!(with_trusted_comment(&"t".repeat(8172)).is_ok());
+    assert!(with_trusted_comment(&"t".repeat(8173)).is_err());
+
+    let crlf = SignatureBox::from_string(&s.replace('\n', "\r\n")).unwrap();
+    verify(pk, &crlf, Cursor::new(b"data"), true, false, false).unwrap();
+    assert!(SignatureBox::from_string(&s.replacen("signature from", "a\rb", 1)).is_err());
+
+    let s = sign(None, sk, Cursor::new(b"data"), None, None)
+        .unwrap()
+        .into_string();
+    let signature_box = SignatureBox::from_string(&format!("{s}extra line\n")).unwrap();
+    verify(pk, &signature_box, Cursor::new(b"data"), true, false, false).unwrap();
+
+    let tampered = s.replacen("trusted comment: timestamp", "trusted comment: \u{1b}", 1);
+    assert!(SignatureBox::from_string(&tampered).is_err());
+}
+
+#[test]
+fn keypair_comment_validation() {
+    use crate::KeyPair;
+
+    let (mut pk_out, mut sk_out) = (vec![], vec![]);
+    assert!(KeyPair::generate_and_write_encrypted_keypair(
+        &mut pk_out,
+        &mut sk_out,
+        Some("a\nb"),
+        Some("password".to_string()),
+    )
+    .is_err());
+    assert!(pk_out.is_empty() && sk_out.is_empty());
+}

@@ -127,6 +127,9 @@ impl KeyPair {
         X: Write,
     {
         let password = password.map(Zeroizing::from);
+        if let Some(comment) = comment {
+            validate_untrusted_comment(comment)?;
+        }
         let KeyPair { pk, sk } = Self::generate_encrypted_keypair_(password)?;
         pk_writer.write_all(&pk.to_box()?.to_bytes())?;
         pk_writer.flush()?;
