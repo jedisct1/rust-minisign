@@ -352,6 +352,79 @@ fn keypair_generation() {
     assert!(pk_out.is_empty() && sk_out.is_empty());
 }
 
+#[test]
+fn slh_dsa_known_answer() {
+    use std::io::Cursor;
+
+    use sha2::{Digest, Sha256};
+
+    use crate::constants::*;
+    use crate::crypto::slh_dsa;
+    use crate::keynum::{KeynumPK, KeynumSK};
+    use crate::{verify, PublicKey, SecretKey, SignatureBox};
+
+    // The minizign test vector, cross-checked with OpenSSL, zig-slh-dsa and slh-dsa.h.
+    let seed: [u8; SLHDSA_SEED_BYTES] = std::array::from_fn(|i| i as u8);
+    let rnd: [u8; SLHDSA_RND_BYTES] = std::array::from_fn(|i| 0xa0 + i as u8);
+    let keynum = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
+    let (sk, pk) = slh_dsa::keypair(&seed);
+    let pk = PublicKey {
+        sig_alg: SIGALG_SLHDSA,
+        keynum_pk: KeynumPK { keynum, pk },
+    };
+    let mut sk = SecretKey {
+        sig_alg: SIGALG_SLHDSA,
+        kdf_alg: KDF_NONE,
+        chk_alg: CHK_ALG,
+        kdf_salt: [0; KDF_SALTBYTES],
+        kdf_opslimit_le: [0; 8],
+        kdf_memlimit_le: [0; 8],
+        keynum_sk: KeynumSK {
+            keynum,
+            sk,
+            chk: [0; CHK_BYTES],
+        },
+    };
+    sk.write_checksum();
+    assert_eq!(
+        pk.to_base64(),
+        "U0wBI0VniavN7yAhIiMkJSYnKCkqKywtLi+ZDOYph5KxKIRqjko6aJVM"
+    );
+    assert_eq!(
+        sk.to_base64(),
+        "U0wAAEIyAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAASNFZ4mrze8AAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi+ZDOYph5KxKIRqjko6aJVMAFHrgjr67KIrMIV0sKG8g5EBVthIlrQZbsiltdrWv9E="
+    );
+
+    let file = include_str!("testvectors/slh-dsa-sha2-128s.minisig");
+    let signature_box = SignatureBox::from_string(file).unwrap();
+    let trusted_comment = signature_box.trusted_comment().unwrap();
+    assert_eq!(trusted_comment, "timestamp:1770197043\tfile:test\thashed");
+    let mut message = Sha256::digest(b"test").to_vec();
+    message.extend_from_slice(trusted_comment.as_bytes());
+    let sig = slh_dsa::sign(&sk.keynum_sk.sk, &message, SLHDSA_CTX, Some(&rnd)).unwrap();
+    assert_eq!(signature_box.signature.sig.as_slice(), &sig[..]);
+    assert_eq!(signature_box.to_bytes(), file.as_bytes());
+
+    verify(
+        &pk,
+        &signature_box,
+        Cursor::new(b"test"),
+        true,
+        false,
+        false,
+    )
+    .unwrap();
+    assert!(verify(
+        &pk,
+        &signature_box,
+        Cursor::new(b"Test"),
+        true,
+        false,
+        false
+    )
+    .is_err());
+}
+
 struct Unreadable;
 
 impl std::io::Read for Unreadable {
