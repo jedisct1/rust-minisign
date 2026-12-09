@@ -206,6 +206,7 @@ QtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfN
         signature_box.trusted_comment().unwrap(),
         "timestamp:1555779966\tfile:test"
     );
+    assert!(verify(&pk, &signature_box, Unreadable, true, false, false).is_err());
     let bin = b"test";
     verify(&pk, &signature_box, Cursor::new(bin), false, false, true)
         .expect("Signature didn't verify");
@@ -562,4 +563,16 @@ fn sign_checks_the_public_key() {
     for pk in [&other_pk, &other_keynum, &other_key] {
         assert!(sign(Some(pk), &sk, Unreadable, None, None).is_err());
     }
+}
+
+#[test]
+fn verify_checks_the_key_id_first() {
+    use std::io::Cursor;
+
+    use crate::{sign, verify, KeyPair};
+
+    let KeyPair { sk, .. } = KeyPair::generate_unencrypted_keypair().unwrap();
+    let KeyPair { pk: other_pk, .. } = KeyPair::generate_unencrypted_keypair().unwrap();
+    let signature_box = sign(None, &sk, Cursor::new(b"data"), None, None).unwrap();
+    assert!(verify(&other_pk, &signature_box, Unreadable, true, false, false).is_err());
 }

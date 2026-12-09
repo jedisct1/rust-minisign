@@ -161,13 +161,6 @@ pub fn verify<R>(
 where
     R: Read + Seek,
 {
-    let data = if signature_box.is_prehashed() {
-        prehash(&mut data_reader)?
-    } else {
-        let mut data = vec![];
-        data_reader.read_to_end(&mut data)?;
-        data
-    };
     let sig = &signature_box.signature;
     if sig.keynum != pk.keynum_pk.keynum {
         return Err(PError::new(
@@ -185,6 +178,13 @@ where
             "Legacy signatures are not accepted",
         ));
     }
+    let data = if signature_box.is_prehashed() {
+        prehash(&mut data_reader)?
+    } else {
+        let mut data = vec![];
+        data_reader.read_to_end(&mut data)?;
+        data
+    };
     if !ed25519::verify(&data, &pk.keynum_pk.pk, &sig.sig) {
         return Err(PError::new(
             ErrorKind::Verify,
