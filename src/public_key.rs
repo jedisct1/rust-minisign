@@ -2,12 +2,10 @@ use std::cmp;
 use std::convert::TryInto;
 use std::fmt::Write as fmtWrite;
 use std::fs;
-use std::io::{Cursor, Read};
 use std::path::Path;
 
 use ct_codecs::{Base64, Decoder, Encoder};
 
-use crate::crypto::util::fixed_time_eq;
 use crate::errors::*;
 use crate::helpers::*;
 use crate::keynum::*;
@@ -87,13 +85,21 @@ impl PublicKey {
     ///
     /// For storage, a `PublicKeyBox` is usually what you need instead.
     pub fn from_bytes(buf: &[u8]) -> Result<PublicKey> {
-        let mut buf = Cursor::new(buf);
-        let mut sig_alg = [0u8; TWOBYTES];
-        let mut keynum = [0u8; KEYNUM_BYTES];
-        let mut pk = [0u8; PUBLICKEY_BYTES];
-        buf.read_exact(&mut sig_alg)?;
-        buf.read_exact(&mut keynum)?;
-        buf.read_exact(&mut pk)?;
+        if buf.len() != TWOBYTES + KEYNUM_BYTES + PUBLICKEY_BYTES {
+            return Err(PError::new(
+                ErrorKind::Encoding,
+                "Invalid public key length, the key may be truncated or corrupted",
+            ));
+        }
+        let sig_alg: [u8; TWOBYTES] = buf[..TWOBYTES].try_into().unwrap();
+        if sig_alg != SIGALG {
+            return Err(PError::new(
+                ErrorKind::Encoding,
+                "Unsupported public key algorithm",
+            ));
+        }
+        let keynum = buf[TWOBYTES..TWOBYTES + KEYNUM_BYTES].try_into().unwrap();
+        let pk = buf[TWOBYTES + KEYNUM_BYTES..].try_into().unwrap();
         Ok(PublicKey {
             sig_alg,
             keynum_pk: KeynumPK { keynum, pk },
@@ -102,6 +108,12 @@ impl PublicKey {
 
     /// Regenerate a `PublicKey` from `SecretKey`
     pub fn from_secret_key(sk: &SecretKey) -> Result<PublicKey> {
+        if sk.is_encrypted() {
+            return Err(PError::new(
+                ErrorKind::EncryptedKey,
+                "Cannot get the public key from an encrypted secret key, decrypt it first",
+            ));
+        }
         let sig_alg = sk.sig_alg;
         let keynum = sk.keynum_sk.keynum;
         let pk = sk.keynum_sk.sk[PUBLICKEY_BYTES..].try_into().map_err(|_| {
@@ -148,19 +160,7 @@ impl PublicKey {
                 "Missing encoded key in public key".to_string(),
             )
         })?;
-        if encoded_pk.len() != PK_B64_ENCODED_LEN {
-            return Err(PError::new(
-                ErrorKind::Io,
-                "Base64 conversion failed - was an actual public key given?".to_string(),
-            ));
-        }
-        let decoded_buf = Base64::decode_to_vec(encoded_pk.trim(), None).map_err(|e| {
-            PError::new(
-                ErrorKind::Io,
-                format!("Base64 conversion failed - was an actual public key given?: {e}"),
-            )
-        })?;
-        PublicKey::from_bytes(&decoded_buf)
+        PublicKey::from_base64(encoded_pk)
     }
 
     /// Convert a `PublicKey` to a `PublicKeyBox`.
@@ -174,20 +174,19 @@ impl PublicKey {
 
     /// Create a minimal public key from a base64-encoded string.
     pub fn from_base64(pk_string: &str) -> Result<PublicKey> {
-        let encoded_string = pk_string.to_string();
-        if encoded_string.trim().len() != PK_B64_ENCODED_LEN {
+        let encoded_string = pk_string.trim();
+        if encoded_string.len() != PK_B64_ENCODED_LEN {
             return Err(PError::new(
                 ErrorKind::Io,
-                "base64 conversion failed - was an actual public key given?".to_string(),
+                "Base64 conversion failed - was an actual public key given?".to_string(),
             ));
         }
-        let decoded_string =
-            Base64::decode_to_vec(encoded_string.as_bytes(), None).map_err(|e| {
-                PError::new(
-                    ErrorKind::Io,
-                    format!("base64 conversion failed - was an actual public key given?: {e}"),
-                )
-            })?;
+        let decoded_string = Base64::decode_to_vec(encoded_string, None).map_err(|e| {
+            PError::new(
+                ErrorKind::Io,
+                format!("Base64 conversion failed - was an actual public key given?: {e}"),
+            )
+        })?;
         PublicKey::from_bytes(&decoded_string)
     }
 
@@ -208,7 +207,7 @@ impl PublicKey {
 
 impl cmp::PartialEq for PublicKey {
     fn eq(&self, other: &PublicKey) -> bool {
-        fixed_time_eq(&self.keynum_pk.pk, &other.keynum_pk.pk)
+        self.sig_alg == other.sig_alg && self.keynum_pk == other.keynum_pk
     }
 }
 

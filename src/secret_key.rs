@@ -10,6 +10,7 @@ use ct_codecs::{Base64, Decoder, Encoder};
 
 use crate::constants::*;
 use crate::crypto::blake2b::Blake2b;
+use crate::crypto::ed25519;
 use crate::crypto::util::{fixed_time_eq, zeroize, Zeroizing};
 use crate::errors::*;
 use crate::helpers::*;
@@ -102,20 +103,18 @@ pub struct SecretKey {
 }
 
 impl SecretKey {
-    pub(crate) fn write_checksum(&mut self) -> Result<()> {
-        let h = self.read_checksum()?;
-        self.keynum_sk.chk.copy_from_slice(&h[..]);
-        Ok(())
+    pub(crate) fn write_checksum(&mut self) {
+        self.keynum_sk.chk = self.read_checksum();
     }
 
-    pub(crate) fn read_checksum(&self) -> Result<Vec<u8>> {
+    pub(crate) fn read_checksum(&self) -> [u8; CHK_BYTES] {
         let mut state = Blake2b::new(CHK_BYTES);
         state.update(&self.sig_alg);
         state.update(&self.keynum_sk.keynum);
         state.update(&self.keynum_sk.sk);
-        let mut h = vec![0u8; CHK_BYTES];
+        let mut h = [0u8; CHK_BYTES];
         state.finalize(&mut h);
-        Ok(h)
+        h
     }
 
     pub(crate) fn xor_keynum(&mut self, stream: &[u8]) {
@@ -140,6 +139,21 @@ impl SecretKey {
         {
             *byte ^= *stream
         }
+    }
+
+    fn checksum_matches(&self) -> bool {
+        fixed_time_eq(&self.read_checksum(), &self.keynum_sk.chk)
+    }
+
+    // minisign 0.12 -W wrote unencrypted keys with an all-zero checksum.
+    fn is_valid_plaintext(&self, allow_zero_checksum: bool) -> bool {
+        let zero_checksum = allow_zero_checksum && self.keynum_sk.chk == [0u8; CHK_BYTES];
+        if !zero_checksum && !self.checksum_matches() {
+            return false;
+        }
+        let (mut derived_sk, derived_pk) = ed25519::keypair(&self.keynum_sk.sk[..32]);
+        zeroize(&mut derived_sk);
+        fixed_time_eq(&derived_pk, &self.keynum_sk.sk[32..])
     }
 
     fn scrypt_params(&self) -> Result<scrypt::Params> {
@@ -173,55 +187,67 @@ impl SecretKey {
     /// Returns `true` if this secret key is encrypted and requires a password to use.
     /// This checks both the encryption algorithm and whether the key material has been properly decrypted.
     pub fn is_encrypted(&self) -> bool {
-        if self.kdf_alg == KDF_NONE {
-            return false;
-        }
-
-        // For encrypted keys, verify that the key material is valid by checking the checksum
-        // If the checksum doesn't match, the key is still encrypted
-        match self.read_checksum() {
-            Ok(checksum_vec) => {
-                let mut expected_chk = [0u8; CHK_BYTES];
-                expected_chk.copy_from_slice(&checksum_vec[..]);
-                expected_chk != self.keynum_sk.chk
-            }
-            Err(_) => true, // If we can't read checksum, assume encrypted
-        }
+        // A decrypted key keeps its scrypt tag, but its checksum matches again.
+        self.kdf_alg != KDF_NONE && !self.checksum_matches()
     }
 
     /// Deserialize a `SecretKey`.
     ///
     /// For storage, a `SecretKeyBox` is usually what you need instead.
     pub fn from_bytes(bytes_buf: &[u8]) -> Result<SecretKey> {
+        if bytes_buf.len() != SECRETKEY_ENCODED_BYTES {
+            return Err(PError::new(
+                ErrorKind::Encoding,
+                "Invalid secret key length, the key may be truncated or corrupted",
+            ));
+        }
+        let mut sk = SecretKey {
+            sig_alg: [0u8; TWOBYTES],
+            kdf_alg: [0u8; TWOBYTES],
+            chk_alg: [0u8; TWOBYTES],
+            kdf_salt: [0u8; KDF_SALTBYTES],
+            kdf_opslimit_le: [0u8; KEYNUM_BYTES],
+            kdf_memlimit_le: [0u8; KEYNUM_BYTES],
+            keynum_sk: KeynumSK {
+                keynum: [0u8; KEYNUM_BYTES],
+                sk: [0u8; SECRETKEY_BYTES],
+                chk: [0u8; CHK_BYTES],
+            },
+        };
         let mut buf = Cursor::new(bytes_buf);
-        let mut sig_alg = [0u8; TWOBYTES];
-        let mut kdf_alg = [0u8; TWOBYTES];
-        let mut chk_alg = [0u8; TWOBYTES];
-        let mut kdf_salt = [0u8; KDF_SALTBYTES];
-        let mut ops_limit = [0u8; KEYNUM_BYTES];
-        let mut mem_limit = [0u8; KEYNUM_BYTES];
-        let mut keynum = [0u8; KEYNUM_BYTES];
-        let mut sk = [0u8; SECRETKEY_BYTES];
-        let mut chk = [0u8; CHK_BYTES];
-        buf.read_exact(&mut sig_alg)?;
-        buf.read_exact(&mut kdf_alg)?;
-        buf.read_exact(&mut chk_alg)?;
-        buf.read_exact(&mut kdf_salt)?;
-        buf.read_exact(&mut ops_limit)?;
-        buf.read_exact(&mut mem_limit)?;
-        buf.read_exact(&mut keynum)?;
-        buf.read_exact(&mut sk)?;
-        buf.read_exact(&mut chk)?;
+        buf.read_exact(&mut sk.sig_alg)?;
+        buf.read_exact(&mut sk.kdf_alg)?;
+        buf.read_exact(&mut sk.chk_alg)?;
+        buf.read_exact(&mut sk.kdf_salt)?;
+        buf.read_exact(&mut sk.kdf_opslimit_le)?;
+        buf.read_exact(&mut sk.kdf_memlimit_le)?;
+        buf.read_exact(&mut sk.keynum_sk.keynum)?;
+        buf.read_exact(&mut sk.keynum_sk.sk)?;
+        buf.read_exact(&mut sk.keynum_sk.chk)?;
 
-        Ok(SecretKey {
-            sig_alg,
-            kdf_alg,
-            chk_alg,
-            kdf_salt,
-            kdf_opslimit_le: ops_limit,
-            kdf_memlimit_le: mem_limit,
-            keynum_sk: KeynumSK { keynum, sk, chk },
-        })
+        if sk.sig_alg != SIGALG {
+            return Err(PError::new(
+                ErrorKind::Encoding,
+                "Unsupported secret key algorithm",
+            ));
+        }
+        if sk.chk_alg != CHK_ALG {
+            return Err(PError::new(
+                ErrorKind::Encoding,
+                "Unsupported secret key checksum algorithm",
+            ));
+        }
+        if sk.kdf_alg != KDF_ALG && sk.kdf_alg != KDF_NONE {
+            return Err(PError::new(
+                ErrorKind::Encoding,
+                "Unsupported secret key encryption algorithm",
+            ));
+        }
+        let unencrypted = sk.kdf_alg == KDF_NONE;
+        if (unencrypted || !sk.is_encrypted()) && !sk.is_valid_plaintext(unencrypted) {
+            return Err(PError::new(ErrorKind::Verify, "Corrupted key"));
+        }
+        Ok(sk)
     }
 
     /// Serialize a `SecretKey`.
@@ -270,20 +296,11 @@ impl SecretKey {
                 ));
             }
         } else {
-            match sk.kdf_alg {
-                KDF_NONE => {
-                    return Err(PError::new(
-                        ErrorKind::Io,
-                        "Key is not encrypted".to_string(),
-                    ))
-                }
-                KDF_ALG => {}
-                _ => {
-                    return Err(PError::new(
-                        ErrorKind::Io,
-                        "Unsupported encryption algorithm".to_string(),
-                    ))
-                }
+            if sk.kdf_alg == KDF_NONE {
+                return Err(PError::new(
+                    ErrorKind::Io,
+                    "Key is not encrypted".to_string(),
+                ));
             }
             let interactive = password.is_none();
             let password = match password {
@@ -303,22 +320,16 @@ impl SecretKey {
             if interactive {
                 writeln!(io::stdout(), "done").map_err(|e| PError::new(ErrorKind::Io, e))?
             }
-        }
-        let checksum_vec = sk.read_checksum()?;
-        let mut chk = [0u8; CHK_BYTES];
-        chk.copy_from_slice(&checksum_vec[..]);
-        if chk != sk.keynum_sk.chk {
-            if unencrypted_key {
-                Err(PError::new(ErrorKind::Verify, "Corrupted key"))
-            } else {
-                Err(PError::new(
-                    ErrorKind::Verify,
-                    "Wrong password for that key",
-                ))
+            if !sk.is_valid_plaintext(false) {
+                let message = if sk.checksum_matches() {
+                    "Corrupted key"
+                } else {
+                    "Wrong password for that key"
+                };
+                return Err(PError::new(ErrorKind::Verify, message));
             }
-        } else {
-            Ok(sk)
         }
+        Ok(sk)
     }
 
     /// Convert a `SecretKeyBox` to a `SecretKey`.
@@ -385,7 +396,7 @@ impl fmt::Debug for SecretKey {
 
 impl cmp::PartialEq for SecretKey {
     fn eq(&self, other: &SecretKey) -> bool {
-        fixed_time_eq(&self.keynum_sk.sk, &other.keynum_sk.sk)
+        self.sig_alg == other.sig_alg && self.keynum_sk == other.keynum_sk
     }
 }
 impl cmp::Eq for SecretKey {}

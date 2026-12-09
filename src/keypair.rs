@@ -51,8 +51,7 @@ impl KeyPair {
                 chk: [0; CHK_BYTES],
             },
         };
-        sk.write_checksum()
-            .map_err(|_| PError::new(ErrorKind::Generate, "failed to hash and write checksum!"))?;
+        sk.write_checksum();
 
         Ok(KeyPair { pk, sk })
     }
@@ -78,8 +77,7 @@ impl KeyPair {
         sk.kdf_salt = kdf_salt;
         sk.kdf_opslimit_le = store_u64_le(opslimit);
         sk.kdf_memlimit_le = store_u64_le(memlimit as u64);
-        sk.write_checksum()
-            .map_err(|_| PError::new(ErrorKind::Generate, "failed to hash and write checksum!"))?;
+        sk.write_checksum();
 
         let interactive = password.is_none();
         let password = match password {

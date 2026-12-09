@@ -45,15 +45,6 @@ fn xor_keynum() {
 }
 
 #[test]
-fn sk_checksum() {
-    use crate::KeyPair;
-
-    let KeyPair { mut sk, .. } = KeyPair::generate_unencrypted_keypair().unwrap();
-    assert!(sk.write_checksum().is_ok());
-    assert_eq!(sk.keynum_sk.chk.to_vec(), sk.read_checksum().unwrap());
-}
-
-#[test]
 fn load_public_key_string() {
     use crate::PublicKey;
 
@@ -283,8 +274,7 @@ fn empty_password_key_sign_verify_roundtrip() {
 
     use crate::{sign, verify, KeyPair, SecretKeyBox};
 
-    let KeyPair { pk, sk } =
-        KeyPair::generate_encrypted_keypair(Some("".to_string())).unwrap();
+    let KeyPair { pk, sk } = KeyPair::generate_encrypted_keypair(Some("".to_string())).unwrap();
     assert!(sk.is_encrypted());
 
     let sk_box_str = sk.to_box(None).unwrap().to_string();
@@ -329,4 +319,120 @@ fn scrypt_memlimit_bounds() {
             .unwrap_err();
         assert!(matches!(err.kind(), ErrorKind::KDF));
     }
+}
+
+#[test]
+fn decrypted_key_consistency() {
+    use crate::constants::KDF_ALG;
+    use crate::{KeyPair, SecretKey};
+
+    let KeyPair { mut sk, .. } = KeyPair::generate_unencrypted_keypair().unwrap();
+    sk.kdf_alg = KDF_ALG;
+    sk.write_checksum();
+    assert!(SecretKey::from_bytes(&sk.to_bytes()).is_ok());
+
+    sk.keynum_sk.sk[40] ^= 1;
+    sk.write_checksum();
+    assert!(SecretKey::from_bytes(&sk.to_bytes()).is_err());
+}
+
+#[test]
+fn plaintext_key_validation() {
+    use crate::constants::CHK_BYTES;
+    use crate::{KeyPair, SecretKey};
+
+    let loads = |sk: &SecretKey| {
+        let raw = SecretKey::from_bytes(&sk.to_bytes()).is_ok();
+        let boxed = sk
+            .to_box(None)
+            .unwrap()
+            .into_unencrypted_secret_key()
+            .is_ok();
+        assert_eq!(raw, boxed);
+        raw
+    };
+
+    let KeyPair { mut sk, .. } = KeyPair::generate_unencrypted_keypair().unwrap();
+    assert!(loads(&sk));
+    sk.keynum_sk.chk[0] ^= 1;
+    assert!(!loads(&sk));
+    sk.keynum_sk.chk = [0; CHK_BYTES];
+    assert!(loads(&sk));
+    sk.keynum_sk.sk[40] ^= 1;
+    assert!(!loads(&sk));
+}
+
+#[test]
+fn secret_key_box_parsing() {
+    use crate::{KeyPair, SecretKeyBox};
+
+    let KeyPair { sk, .. } = KeyPair::generate_unencrypted_keypair().unwrap();
+    let sk_box = sk.to_box(None).unwrap();
+    assert_eq!(format!("{sk_box:?}"), "SecretKeyBox(..)");
+    let s = sk_box.into_string();
+    assert!(SecretKeyBox::from_string(&s)
+        .unwrap()
+        .into_unencrypted_secret_key()
+        .is_ok());
+
+    let (comment, encoded) = s.split_once('\n').unwrap();
+    let malformed = format!("{comment}\n!{}", &encoded[1..]);
+    let too_long = format!("{comment}\nAAAA{encoded}");
+    for s in [malformed, too_long] {
+        assert!(SecretKeyBox::from_string(&s)
+            .unwrap()
+            .into_unencrypted_secret_key()
+            .is_err());
+    }
+}
+
+#[test]
+fn corrupted_encrypted_key() {
+    use crate::{ErrorKind, KeyPair};
+
+    let password = || Some("password".to_string());
+    let KeyPair { sk, .. } = KeyPair::generate_encrypted_keypair(password()).unwrap();
+    let mut sk = sk
+        .to_box(None)
+        .unwrap()
+        .into_secret_key(password())
+        .unwrap();
+    sk.keynum_sk.sk[63] ^= 1;
+    // With a matching checksum, the password looks right.
+    sk.write_checksum();
+    let sk_box = sk.encrypt(b"password").unwrap().to_box(None).unwrap();
+
+    let err = sk_box.clone().into_secret_key(password()).unwrap_err();
+    assert_eq!(err.to_string(), "Corrupted key");
+    assert!(matches!(err.kind(), ErrorKind::Verify));
+    let err = sk_box
+        .into_secret_key(Some("wrong".to_string()))
+        .unwrap_err();
+    assert_eq!(err.to_string(), "Wrong password for that key");
+    assert!(matches!(err.kind(), ErrorKind::Verify));
+}
+
+#[test]
+fn malformed_keys() {
+    use crate::{ErrorKind, KeyPair, PublicKey, PublicKeyBox, SecretKey};
+
+    let KeyPair { pk, sk } = KeyPair::generate_unencrypted_keypair().unwrap();
+    let pk_bytes = pk.to_bytes();
+    let sk_bytes = sk.to_bytes();
+    assert!(PublicKey::from_bytes(&pk_bytes[..41]).is_err());
+    assert!(PublicKey::from_bytes(&[&pk_bytes[..], &[0]].concat()).is_err());
+    assert!(PublicKey::from_bytes(&[b"XX", &pk_bytes[2..]].concat()).is_err());
+    assert!(PublicKey::from_bytes(&[b"ED", &pk_bytes[2..]].concat()).is_err());
+    assert!(SecretKey::from_bytes(&sk_bytes[..157]).is_err());
+    assert!(SecretKey::from_bytes(&[&sk_bytes[..], &[0]].concat()).is_err());
+    assert!(SecretKey::from_bytes(&[b"XX", &sk_bytes[2..]].concat()).is_err());
+    let bad_key = format!("untrusted comment: x\n!{}", &pk.to_base64()[1..]);
+    let err = PublicKey::from_box(PublicKeyBox::from_string(&bad_key).unwrap())
+        .err()
+        .unwrap();
+    assert!(matches!(err.kind(), ErrorKind::Io));
+    assert_eq!(
+        err.to_string(),
+        "Base64 conversion failed - was an actual public key given?: Invalid input for the given encoding"
+    );
 }
