@@ -148,7 +148,8 @@ where
 /// * `signature_box` - the signature and its metadata
 /// * `data_reader` - the data source
 /// * `quiet` - use `false` to output status information to `stderr`
-/// * `output` - use `true` to output a copy of the data to `stdout`
+/// * `output` - use `true` to print the data to `stdout` once it has been verified.
+///   The data is read twice, so it must not change in between.
 /// * `allow_legacy` - accept signatures from legacy versions of minisign
 pub fn verify<R>(
     pk: &PublicKey,
@@ -178,6 +179,12 @@ where
             "Legacy signatures are not accepted",
         ));
     }
+    // The reader may not start at offset 0.
+    let start = if output {
+        data_reader.stream_position()?
+    } else {
+        0
+    };
     let data = if signature_box.is_prehashed() {
         prehash(&mut data_reader)?
     } else {
@@ -218,7 +225,7 @@ where
         }
     }
     if output {
-        data_reader.rewind()?;
+        data_reader.seek(io::SeekFrom::Start(start))?;
         let mut buf = vec![0; 65536];
         loop {
             let len = data_reader.read(&mut buf)?;

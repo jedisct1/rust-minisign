@@ -576,3 +576,64 @@ fn verify_checks_the_key_id_first() {
     let signature_box = sign(None, &sk, Cursor::new(b"data"), None, None).unwrap();
     assert!(verify(&other_pk, &signature_box, Unreadable, true, false, false).is_err());
 }
+
+#[test]
+fn verify_output() {
+    use std::io::{Cursor, Write};
+    use std::process::Command;
+
+    use crate::{sign, verify, KeyPair, SignatureBox};
+
+    // Large enough to take several reads, and never contains the 0xff separator.
+    let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+
+    // libtest doesn't capture what verify() prints, so this test reruns itself in a child process.
+    if std::env::var_os("MINISIGN_TEST_OUTPUT").is_some() {
+        let separate = || {
+            let mut stdout = std::io::stdout();
+            stdout.write_all(&[0xff]).unwrap();
+            stdout.flush().unwrap();
+        };
+        let KeyPair { pk, sk } = KeyPair::generate_unencrypted_keypair().unwrap();
+        let signature_box = sign(None, &sk, Cursor::new(&data), Some("output test"), None).unwrap();
+
+        separate();
+        let prefix = b"UNSIGNED PREFIX\n";
+        let mut reader = Cursor::new([&prefix[..], &data].concat());
+        reader.set_position(prefix.len() as u64);
+        verify(&pk, &signature_box, reader, false, true, false).unwrap();
+
+        separate();
+        let tampered = Cursor::new(&b"TAMPERED PAYLOAD"[..]);
+        assert!(verify(&pk, &signature_box, tampered, false, true, false).is_err());
+
+        separate();
+        let forged = signature_box
+            .to_string()
+            .replace("trusted comment: output test", "trusted comment: forged");
+        let forged = SignatureBox::from_string(&forged).unwrap();
+        assert!(verify(&pk, &forged, Cursor::new(&data), false, true, false).is_err());
+
+        separate();
+        return;
+    }
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::verify_output",
+            "--test-threads=1",
+            "--nocapture",
+        ])
+        .env("MINISIGN_TEST_OUTPUT", "1")
+        .output()
+        .unwrap();
+    assert!(child.status.success());
+    let printed: Vec<&[u8]> = child.stdout.split(|&b| b == 0xff).collect();
+    // libtest's header, three cases, then libtest's report.
+    assert_eq!(printed.len(), 5);
+    assert_eq!(printed[1], &data[..]);
+    assert!(printed[2].is_empty());
+    assert!(printed[3].is_empty());
+    let stderr = String::from_utf8(child.stderr).unwrap();
+    assert_eq!(stderr.matches("Trusted comment: output test\n").count(), 1);
+}
