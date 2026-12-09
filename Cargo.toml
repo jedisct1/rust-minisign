@@ -5,12 +5,12 @@ authors = [
     "Frank Denis <github@pureftpd.org>",
     "Daniel Rangel <daniel@rangel.in>",
 ]
-description = "Minisign file signing and signature verification in pure Rust, with Ed25519 signatures and password-protected secret keys."
+description = "Minisign file signing and signature verification in pure Rust, with post-quantum SLH-DSA and Ed25519 signatures and password-protected secret keys."
 edition = "2018"
 license = "MIT"
 readme = "README.md"
 categories = ["cryptography"]
-keywords = ["minisign", "ed25519", "signatures", "file-signing", "verification"]
+keywords = ["minisign", "slh-dsa", "ed25519", "signatures", "file-signing"]
 repository = "https://github.com/jedisct1/rust-minisign"
 
 [target.'cfg(all(any(target_arch = "wasm32", target_arch = "wasm64"), target_os = "unknown"))'.dependencies]

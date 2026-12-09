@@ -16,6 +16,19 @@ For a minimal crate that only verifies signatures, check out [minisign-verify](h
 
 [API documentation on docs.rs](https://docs.rs/minisign)
 
+## Signature algorithms
+
+Minisign 2 added post-quantum signatures, using SLH-DSA-SHA2-128s.
+That is what `KeyAlgorithm::default()` picks for new keys.
+
+Ed25519 keys are still fully supported.
+They are the right choice when signatures have to be verified by minisign 0.12 and older, or by other tools that only know about Ed25519.
+
+A public key only verifies signatures made with its own algorithm.
+
+SLH-DSA signatures are 7856 bytes long and are usually saved with a `.minisig2` suffix, while Ed25519 signatures use `.minisig`.
+`KeyAlgorithm::signature_suffix()` returns the right one.
+
 ## Example
 
 ```rust
@@ -23,6 +36,7 @@ use minisign::{KeyAlgorithm, KeyPair, PublicKeyBox, SecretKeyBox, SignatureBox};
 use std::io::Cursor;
 
 // Generate and return a new key pair
+// `KeyAlgorithm::default()` is SLH-DSA. Use `KeyAlgorithm::Ed25519` if minisign 0.12 or older has to verify the signatures.
 // The key is encrypted using a password.
 // If `None` is given, the password will be asked for interactively.
 let KeyPair { pk, sk } =
@@ -69,6 +83,7 @@ println!(
 );
 
 // Converting the signature box to a string in order to save it is easy.
+// The usual file name is the signed file's name followed by `pk.algorithm().signature_suffix()`.
 let signature_box_str = signature_box.into_string();
 
 // Now, let's verify the signature.
