@@ -21,10 +21,10 @@ getrandom = { version = "0.4", optional = false, default-features = false }
 
 [dependencies]
 scrypt = { version = "0.11.0", default-features = false }
-ct-codecs = "1.1.7"
+ct-codecs = "1.1.8"
 
 [target.'cfg(any(windows, unix))'.dependencies]
-rpassword = "7.5.4"
+rpassword = "7.5.5"
 
 [profile.dev]
 lto = "thin"
