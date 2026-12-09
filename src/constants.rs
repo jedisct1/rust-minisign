@@ -33,6 +33,8 @@ pub(crate) const PREHASH_BYTES: usize = 64;
 pub(crate) const PUBLICKEY_BYTES: usize = 32;
 pub(crate) const SECRETKEY_BYTES: usize = 64;
 pub(crate) const SECRETKEY_DEFAULT_COMMENT: &str = "rsign encrypted secret key";
+pub(crate) const SECRETKEY_ENCODED_BYTES: usize =
+    3 * TWOBYTES + KDF_SALTBYTES + 3 * KEYNUM_BYTES + SECRETKEY_BYTES + CHK_BYTES;
 pub(crate) const SIGALG_PREHASHED: [u8; 2] = *b"ED";
 pub(crate) const SIGALG: [u8; 2] = *b"Ed";
 pub(crate) const SIGNATURE_BYTES: usize = 64;

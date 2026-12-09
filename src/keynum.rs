@@ -2,7 +2,7 @@ use std::cmp;
 use std::fmt::{self, Formatter};
 
 use crate::constants::*;
-use crate::crypto::util::fixed_time_eq;
+use crate::crypto::util::{fixed_time_eq, zeroize};
 
 #[derive(Debug, Clone)]
 pub(crate) struct KeynumPK {
@@ -33,10 +33,15 @@ impl KeynumSK {
 
 impl fmt::Debug for KeynumSK {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        for byte in self.sk.iter() {
-            write!(f, "{byte:x}")?
-        }
-        Ok(())
+        f.debug_struct("KeynumSK").finish_non_exhaustive()
+    }
+}
+
+impl Drop for KeynumSK {
+    fn drop(&mut self) {
+        zeroize(&mut self.keynum);
+        zeroize(&mut self.sk);
+        zeroize(&mut self.chk);
     }
 }
 

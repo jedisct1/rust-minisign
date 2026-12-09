@@ -1,5 +1,4 @@
 use std::cmp;
-use std::fmt::Write as fmtWrite;
 use std::fmt::{self, Formatter};
 use std::fs;
 use std::io::{self, Write};
@@ -10,7 +9,7 @@ use ct_codecs::{Base64, Decoder, Encoder};
 
 use crate::constants::*;
 use crate::crypto::blake2b::Blake2b;
-use crate::crypto::util::fixed_time_eq;
+use crate::crypto::util::{fixed_time_eq, zeroize};
 use crate::errors::*;
 use crate::helpers::*;
 use crate::keynum::*;
@@ -25,12 +24,27 @@ use crate::Result;
 /// This is what usually gets exported to disk.
 ///
 /// A `SecretKeyBox` can be directly converted to/from a single-line string.
-#[derive(Clone, Debug)]
+///
+/// A `SecretKeyBox` is wiped from memory when dropped, but strings and bytes
+/// exported from it have to be wiped by the caller.
+#[derive(Clone)]
 pub struct SecretKeyBox(String);
 
 impl From<SecretKeyBox> for String {
-    fn from(skb: SecretKeyBox) -> String {
-        skb.0
+    fn from(mut skb: SecretKeyBox) -> String {
+        std::mem::take(&mut skb.0)
+    }
+}
+
+impl Drop for SecretKeyBox {
+    fn drop(&mut self) {
+        zeroize(&mut std::mem::take(&mut self.0).into_bytes());
+    }
+}
+
+impl fmt::Debug for SecretKeyBox {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretKeyBox(..)")
     }
 }
 
@@ -70,7 +84,7 @@ impl SecretKeyBox {
 
     /// Return a byte representation of the secret key, for storage.
     pub fn to_bytes(&self) -> Vec<u8> {
-        self.to_string().as_bytes().to_vec()
+        self.0.as_bytes().to_vec()
     }
 }
 
@@ -137,6 +151,7 @@ impl SecretKey {
         let params = raw_scrypt_params(memlimit, opslimit, N_LOG2_MAX)?;
         scrypt::scrypt(password.as_bytes(), &self.kdf_salt, &params, &mut stream)?;
         self.xor_keynum(&stream);
+        zeroize(&mut stream);
         Ok(self)
     }
 
@@ -203,17 +218,17 @@ impl SecretKey {
     ///
     /// For storage, a `SecretKeyBox` is usually what you need instead.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut iters = Vec::new();
-        iters.push(self.sig_alg.iter());
-        iters.push(self.kdf_alg.iter());
-        iters.push(self.chk_alg.iter());
-        iters.push(self.kdf_salt.iter());
-        iters.push(self.kdf_opslimit_le.iter());
-        iters.push(self.kdf_memlimit_le.iter());
-        iters.push(self.keynum_sk.keynum.iter());
-        iters.push(self.keynum_sk.sk.iter());
-        iters.push(self.keynum_sk.chk.iter());
-        let v: Vec<u8> = iters.iter().flat_map(|b| b.clone().cloned()).collect();
+        // Growing it could leave copies of the key in freed memory.
+        let mut v = Vec::with_capacity(SECRETKEY_ENCODED_BYTES);
+        v.extend_from_slice(&self.sig_alg);
+        v.extend_from_slice(&self.kdf_alg);
+        v.extend_from_slice(&self.chk_alg);
+        v.extend_from_slice(&self.kdf_salt);
+        v.extend_from_slice(&self.kdf_opslimit_le);
+        v.extend_from_slice(&self.kdf_memlimit_le);
+        v.extend_from_slice(&self.keynum_sk.keynum);
+        v.extend_from_slice(&self.keynum_sk.sk);
+        v.extend_from_slice(&self.keynum_sk.chk);
         v
     }
 
@@ -222,18 +237,21 @@ impl SecretKey {
         password: Option<String>,
         unencrypted_key: bool,
     ) -> Result<SecretKey> {
-        let s = sk_box.0;
+        let s = String::from(sk_box);
         let mut lines = s.lines();
-        lines.next().ok_or_else(|| {
-            PError::new(ErrorKind::Io, "Missing comment in secret key".to_string())
-        })?;
-        let encoded_sk = lines.next().ok_or_else(|| {
-            PError::new(
+        let sk = match (lines.next(), lines.next()) {
+            (None, _) => Err(PError::new(
+                ErrorKind::Io,
+                "Missing comment in secret key".to_string(),
+            )),
+            (_, None) => Err(PError::new(
                 ErrorKind::Io,
                 "Missing encoded key in secret key".to_string(),
-            )
-        })?;
-        let mut sk = SecretKey::from_base64(encoded_sk)?;
+            )),
+            (_, Some(encoded_sk)) => SecretKey::from_base64(encoded_sk),
+        };
+        zeroize(&mut s.into_bytes());
+        let mut sk = sk?;
         if unencrypted_key {
             if sk.kdf_alg != KDF_NONE {
                 return Err(PError::new(
@@ -306,39 +324,51 @@ impl SecretKey {
 
     /// Convert a `SecretKey` to a `SecretKeyBox`.
     pub fn to_box(&self, comment: Option<&str>) -> Result<SecretKeyBox> {
-        let mut s = String::new();
-        write!(s, "{COMMENT_PREFIX}")?;
-        if let Some(comment) = comment {
-            writeln!(s, "{comment}")?;
-        } else {
-            writeln!(s, "{SECRETKEY_DEFAULT_COMMENT}")?;
-        }
-        writeln!(s, "{}", self.to_base64())?;
+        let comment = comment.unwrap_or(SECRETKEY_DEFAULT_COMMENT);
+        let encoded = self.to_base64();
+        // Growing it could leave copies of the key in freed memory.
+        let mut s = String::with_capacity(COMMENT_PREFIX.len() + comment.len() + encoded.len() + 2);
+        s.push_str(COMMENT_PREFIX);
+        s.push_str(comment);
+        s.push('\n');
+        s.push_str(&encoded);
+        s.push('\n');
+        zeroize(&mut encoded.into_bytes());
         Ok(s.into())
     }
 
     pub(crate) fn from_base64(s: &str) -> Result<SecretKey> {
-        let bytes = Base64::decode_to_vec(s, None)?;
-        SecretKey::from_bytes(&bytes[..])
+        let mut bytes = [0u8; SECRETKEY_ENCODED_BYTES];
+        let sk = Base64::decode(&mut bytes, s.trim(), None)
+            .map_err(PError::from)
+            .and_then(SecretKey::from_bytes);
+        zeroize(&mut bytes);
+        sk
     }
 
     pub(crate) fn to_base64(&self) -> String {
-        Base64::encode_to_string(self.to_bytes().as_slice()).unwrap()
+        let mut bytes = self.to_bytes();
+        let encoded = Base64::encode_to_string(&bytes).unwrap();
+        zeroize(&mut bytes);
+        encoded
     }
 
     /// Load a `SecretKeyBox` from a file, and returns a `SecretKey` from it.
     pub fn from_file<P: AsRef<Path>>(sk_path: P, password: Option<String>) -> Result<SecretKey> {
-        let s = fs::read_to_string(sk_path)?;
+        let s = String::from_utf8(fs::read(sk_path)?).map_err(|e| {
+            zeroize(&mut e.into_bytes());
+            PError::new(
+                ErrorKind::Encoding,
+                "The secret key file is not valid text, it may be corrupted",
+            )
+        })?;
         SecretKey::from_box(s.into(), password)
     }
 }
 
 impl fmt::Debug for SecretKey {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        for byte in self.keynum_sk.sk.iter() {
-            write!(f, "{byte:x}")?
-        }
-        Ok(())
+        f.debug_struct("SecretKey").finish_non_exhaustive()
     }
 }
 

@@ -5,6 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rpassword::prompt_password;
 
 use crate::constants::*;
+use crate::crypto::util::zeroize;
 use crate::errors::*;
 
 #[cfg(not(any(windows, unix)))]
@@ -79,6 +80,7 @@ pub fn get_password(prompt: &str) -> Result<String> {
         println!("<empty>");
         Ok(pwd)
     } else if pwd.len() > PASSWORD_MAXBYTES {
+        zeroize(&mut pwd.into_bytes());
         Err(PError::new(
             ErrorKind::Misc,
             "passphrase can't exceed 1024 bytes length",

@@ -12,3 +12,9 @@ pub fn fixed_time_eq(lhs: &[u8], rhs: &[u8]) -> bool {
         lhs.iter().zip(rhs.iter()).fold(0, |z, (x, y)| z | (x ^ y)) == 0
     }
 }
+
+// Best effort: copies made by the compiler aren't reached, and wiping small locals can create new ones.
+pub fn zeroize(buf: &mut [u8]) {
+    buf.fill(0);
+    std::hint::black_box(buf);
+}
