@@ -20,8 +20,7 @@ For a minimal crate that only verifies signatures, check out [minisign-verify](h
 
 Minisign 2 added post-quantum signatures, using SLH-DSA-SHA2-128s.
 
-That is what `KeyAlgorithm::default()` picks for new keys, but Ed25519 keys are still fully supported.
-They are the right choice when signatures have to be verified by minisign 0.12 and older, or by other tools that only know about Ed25519.
+That is what `KeyAlgorithm::default()` picks for new keys, but Ed25519 keys are still fully supported. They are the right choice when signatures have to be verified by minisign 0.12 and older, or by other tools that only know about Ed25519.
 
 A public key only verifies signatures made with its own algorithm.
 
