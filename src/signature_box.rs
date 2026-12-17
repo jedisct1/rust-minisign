@@ -19,7 +19,7 @@ fn decode_line<'t>(buf: &'t mut [u8], line: &str, length_error: &'static str) ->
 }
 
 /// A signature, as well as the metadata required to verify it.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct SignatureBox {
     pub(crate) untrusted_comment: String,
     pub(crate) signature: Signature,

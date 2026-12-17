@@ -15,6 +15,7 @@ use crate::crypto::util::{fixed_time_eq, zeroize, Zeroizing};
 use crate::errors::*;
 use crate::helpers::*;
 use crate::keynum::*;
+use crate::prehash::Prehasher;
 use crate::public_key::KeyAlgorithm;
 use crate::Result;
 
@@ -404,6 +405,12 @@ impl SecretKey {
             )
         })?;
         Self::from_box_(s.into(), password, false)
+    }
+
+    /// Start pre-hashing data before calling [`sign_with_prehasher`](crate::sign_with_prehasher)
+    /// or [`verify_with_prehasher`](crate::verify_with_prehasher).
+    pub fn prehasher(&self) -> Prehasher {
+        Prehasher::new(self.algorithm())
     }
 }
 

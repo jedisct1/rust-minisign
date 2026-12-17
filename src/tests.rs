@@ -458,7 +458,10 @@ impl std::io::Seek for NotSeekable<'_> {
 fn sign_verify_both_algorithms() {
     use std::io::Cursor;
 
-    use crate::{sign, verify, KeyPair, PublicKey, SecretKey, SignatureBox};
+    use crate::{
+        sign, sign_with_prehasher, verify, verify_with_prehasher, KeyPair, PublicKey, SecretKey,
+        SignatureBox,
+    };
 
     for (alg, lines, default_comment) in [
         (KeyAlgorithm::SlhDsa, 3, "signature from rsign2 secret key"),
@@ -507,6 +510,13 @@ fn sign_verify_both_algorithms() {
                     false
                 )
                 .is_err());
+                let mut prehasher = sk.prehasher();
+                prehasher.update(data);
+                let signature_box =
+                    sign_with_prehasher(with_pk, &sk, prehasher, None, None).unwrap();
+                let mut prehasher = pk.prehasher();
+                prehasher.update(data);
+                verify_with_prehasher(&pk, &signature_box, prehasher, true).unwrap();
             }
         }
     }
@@ -517,7 +527,7 @@ fn cross_algorithm_rejection() {
     use std::io::Cursor;
 
     use crate::constants::{SIGALG, SIGALG_SLHDSA};
-    use crate::{sign, verify, KeyPair};
+    use crate::{sign, sign_with_prehasher, verify, verify_with_prehasher, KeyPair};
 
     let KeyPair {
         pk: sl_pk,
@@ -527,8 +537,20 @@ fn cross_algorithm_rejection() {
         pk: ed_pk,
         sk: ed_sk,
     } = KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).unwrap();
+
+    for (sk, sk_for_prehasher) in [(&ed_sk, &sl_sk), (&sl_sk, &ed_sk)] {
+        let err =
+            sign_with_prehasher(None, sk, sk_for_prehasher.prehasher(), None, None).unwrap_err();
+        assert!(err.to_string().contains("but the secret key is"));
+    }
+
     let mut sl_sig = sign(None, &sl_sk, Cursor::new(b"data"), None, None).unwrap();
     let mut ed_sig = sign(None, &ed_sk, Cursor::new(b"data"), None, None).unwrap();
+
+    for (pk, pk_for_prehasher, sig) in [(&ed_pk, &sl_pk, &ed_sig), (&sl_pk, &ed_pk, &sl_sig)] {
+        let err = verify_with_prehasher(pk, sig, pk_for_prehasher.prehasher(), false).unwrap_err();
+        assert!(err.to_string().contains("but the public key is"));
+    }
 
     sl_sig.signature.keynum = ed_pk.keynum_pk.keynum;
     ed_sig.signature.keynum = sl_pk.keynum_pk.keynum;
@@ -553,6 +575,28 @@ fn cross_algorithm_rejection() {
     assert_ne!(sk, sl_sk);
     sk.sig_alg = SIGALG_SLHDSA;
     assert_eq!(sk, sl_sk);
+}
+
+#[test]
+fn verify_prehasher_reject_legacy() {
+    use crate::{verify_with_prehasher, PublicKey, SignatureBox};
+
+    let pk =
+        PublicKey::from_base64("RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3").unwrap();
+    let signature_box = SignatureBox::from_string(
+        "untrusted comment: signature from minisign secret key
+RWQf6LRCGA9i59SLOFxz6NxvASXDJeRtuZykwQepbDEGt87ig1BNpWaVWuNrm73YiIiJbq71Wi+dP9eKL8OC351vwIasSSbXxwA=
+trusted comment: timestamp:1555779966\tfile:test
+QtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfNQUaOAA==",
+    )
+    .unwrap();
+    assert!(!signature_box.is_prehashed());
+    let mut prehasher = pk.prehasher();
+    prehasher.update(b"test");
+    let err = verify_with_prehasher(&pk, &signature_box, prehasher, false).unwrap_err();
+    assert!(err
+        .to_string()
+        .contains("Legacy signatures are not accepted"));
 }
 
 #[test]
