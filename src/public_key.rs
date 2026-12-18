@@ -9,6 +9,7 @@ use ct_codecs::{Base64, Decoder, Encoder};
 use crate::errors::*;
 use crate::helpers::*;
 use crate::keynum::*;
+use crate::prehash::Prehasher;
 use crate::{constants::*, SecretKey};
 
 /// A signature algorithm.
@@ -259,6 +260,12 @@ impl PublicKey {
     {
         let s = fs::read_to_string(pk_path)?;
         PublicKey::from_box(s.into())
+    }
+
+    /// Start pre-hashing data before calling [`sign_with_prehasher`](crate::sign_with_prehasher)
+    /// or [`verify_with_prehasher`](crate::verify_with_prehasher).
+    pub fn prehasher(&self) -> Prehasher {
+        Prehasher::new(self.algorithm())
     }
 }
 

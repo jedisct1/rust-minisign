@@ -99,4 +99,15 @@ match verified {
     Ok(()) => println!("Success!"),
     Err(_) => println!("Verification failed"),
 };
+
+// Data can also be streamed into a prehasher before signing or verifying.
+let prehasher = sk.prehasher();
+prehasher.update(data);
+let signature_box = minisign.sign_with_prehasher(None, &sk, prehasher, None, None).unwrap();
+
+// When verifying with a prehasher, the data can only be trusted after the
+// final `verify_with_prehasher` call.
+let prehasher = pk.prehasher();
+prehasher.update(data);
+minisign.verify_with_prehasher(&pk, &signature_box, prehasher, true).unwrap();
 ```

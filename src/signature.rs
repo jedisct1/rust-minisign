@@ -6,7 +6,7 @@ use crate::constants::*;
 use crate::errors::*;
 use crate::public_key::KeyAlgorithm;
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) enum SignatureBytes {
     Ed25519([u8; ED25519_SIGNATURE_BYTES]),
     SlhDsa(Box<[u8; SLHDSA_SIGNATURE_BYTES]>),
@@ -21,7 +21,7 @@ impl SignatureBytes {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct Signature {
     pub sig_alg: [u8; TWOBYTES],
     pub keynum: [u8; KEYNUM_BYTES],
