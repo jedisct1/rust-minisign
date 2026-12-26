@@ -26,7 +26,7 @@ sha2 = { version = "0.11", default-features = false }
 ct-codecs = "1.1.8"
 
 [target.'cfg(any(windows, unix))'.dependencies]
-rpassword = "7.5.5"
+rpassword = "8.0.0"
 
 [profile.dev]
 lto = "thin"
